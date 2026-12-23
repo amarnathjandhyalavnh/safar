@@ -1,0 +1,6 @@
+{
+  "name": "Daystack",
+  "description": "A sleek dark-mode Notion-inspired daily to-do workspace for night-before task stacking, nested slash-command blocks, drag-and-drop planning, and automatic rollover into Today.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

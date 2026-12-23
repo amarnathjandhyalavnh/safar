@@ -1,0 +1,120 @@
+.slide-commit {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  box-sizing: border-box;
+  border: 1px solid var(--hairline-strong, rgba(109, 40, 217, 0.28));
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.slide-commit:focus-visible {
+  outline: 2px solid var(--accent-hover, #6d28d9);
+  outline-offset: 2px;
+}
+
+.slide-commit[data-state='done'] {
+  cursor: pointer;
+}
+
+.slide-commit[data-state='pending'] {
+  cursor: progress;
+}
+
+.slide-commit__fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.slide-commit__label {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-family: var(--font-sans, inherit);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  pointer-events: none;
+  line-height: 1;
+}
+
+.slide-commit__label--idle {
+  position: relative;
+  overflow: hidden;
+}
+
+.slide-commit__label--idle::after {
+  content: '';
+  position: absolute;
+  inset: -4px -18px;
+  background: linear-gradient(
+    105deg,
+    transparent 35%,
+    rgba(255, 255, 255, 0.24) 50%,
+    transparent 65%
+  );
+  transform: translateX(-120%);
+  animation: slide-commit-shimmer 3.1s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes slide-commit-shimmer {
+  0% {
+    transform: translateX(-120%);
+  }
+  55%,
+  100% {
+    transform: translateX(120%);
+  }
+}
+
+.slide-commit__handle {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  cursor: grab;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.14) inset;
+  will-change: transform;
+  touch-action: none;
+}
+
+.slide-commit__handle:active {
+  cursor: grabbing;
+}
+
+.slide-commit__spinner {
+  animation: slide-commit-spin 700ms linear infinite;
+}
+
+@keyframes slide-commit-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.slide-commit[data-reduced-motion='true'] .slide-commit__label--idle {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slide-commit__label--idle {
+    animation: none;
+  }
+}

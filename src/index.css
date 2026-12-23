@@ -1,0 +1,276 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Morning Mode (Light theme) — calm alabaster paired with deep royal purple */
+:root {
+  --canvas: #F8F7FA;
+  --sidebar: #F0EEF4;
+  --surface: #FFFFFF;
+  --surface-subtle: #F2EFF6;
+  --surface-hover: #E7E3EE;
+  --active-item: rgba(76, 29, 149, 0.1);
+  --hairline: rgba(24, 18, 36, 0.1);
+  --hairline-strong: rgba(24, 18, 36, 0.18);
+  --ink-strong: #130F1B;
+  --ink: #221B30;
+  --ink-secondary: #564D69;
+  --ink-muted: #7C7290;
+  --ink-strike: #8F87A1;
+  --accent: #4C1D95;
+  --accent-hover: #5B21B6;
+  --accent-deep: #3B0764;
+  --accent-soft: rgba(76, 29, 149, 0.11);
+  --accent-border: rgba(76, 29, 149, 0.28);
+  --accent-ink: #4C1D95;
+  --saffron: #9A5512;
+  --saffron-soft: rgba(154, 85, 18, 0.08);
+  --saffron-border: rgba(154, 85, 18, 0.22);
+  --emerald-ink: #176A45;
+  --emerald-soft: rgba(23, 106, 69, 0.1);
+  --rose-ink: #A32E3A;
+  --rose-soft: rgba(163, 46, 58, 0.1);
+  --scrollbar: rgba(36, 22, 60, 0.18);
+  --scrollbar-hover: rgba(36, 22, 60, 0.32);
+  --shadow-popover: 0 18px 40px -12px rgba(19, 15, 27, 0.2), 0 4px 12px -4px rgba(19, 15, 27, 0.1);
+  --overlay: rgba(14, 10, 22, 0.45);
+  color-scheme: light;
+}
+
+/* Night Mode (Default Wakanda theme) — obsidian black & deep dark purple */
+.dark {
+  --canvas: #07060A;
+  --sidebar: #0C0A11;
+  --surface: #120E1A;
+  --surface-subtle: #0F0C16;
+  --surface-hover: #1A1426;
+  --active-item: rgba(91, 33, 182, 0.22);
+  --hairline: rgba(109, 40, 217, 0.18);
+  --hairline-strong: rgba(109, 40, 217, 0.32);
+  --ink-strong: #F4F2F8;
+  --ink: #E2DFEA;
+  --ink-secondary: #9C94AD;
+  --ink-muted: #706882;
+  --ink-strike: #6D657E;
+  --accent: #5B21B6;
+  --accent-hover: #6D28D9;
+  --accent-deep: #2E1065;
+  --accent-soft: rgba(76, 29, 149, 0.26);
+  --accent-border: rgba(109, 40, 217, 0.45);
+  --accent-ink: #8E66D4;
+  --saffron: #C98E46;
+  --saffron-soft: rgba(46, 16, 101, 0.18);
+  --saffron-border: rgba(109, 40, 217, 0.32);
+  --emerald-ink: #4FA87D;
+  --emerald-soft: rgba(20, 83, 45, 0.24);
+  --rose-ink: #D46C77;
+  --rose-soft: rgba(127, 29, 29, 0.24);
+  --scrollbar: rgba(91, 33, 182, 0.32);
+  --scrollbar-hover: rgba(109, 40, 217, 0.52);
+  --shadow-popover: 0 24px 52px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(109, 40, 217, 0.2);
+  --overlay: rgba(0, 0, 0, 0.78);
+  color-scheme: dark;
+}
+
+@theme {
+  --font-display: "Sora", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "Sora", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-serif: "Sora", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Sora", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--canvas);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    letter-spacing: -0.006em;
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  button,
+  a,
+  [role="button"] {
+    cursor: pointer;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--accent-hover);
+    outline-offset: 1px;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--ink-strong);
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-quote {
+  font-family: var(--font-sans);
+  letter-spacing: -0.01em;
+}
+
+.font-mono-tabular {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.popover-surface {
+  background-color: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--shadow-popover);
+}
+
+/* Calm adaptive scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-hover);
+}
+
+@keyframes subtle-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes highlight-pulse {
+  0% {
+    background-color: var(--accent-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.animate-popover {
+  animation: subtle-fade-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-block-highlight {
+  animation: highlight-pulse 1400ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-popover,
+  .animate-block-highlight {
+    animation: none;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Wakanda-inspired cover presets (deep black & dark royal purple in Night mode) */
+.cover-obsidian {
+  background:
+    radial-gradient(ellipse at 18% 0%, rgba(76, 29, 149, 0.16), transparent 60%),
+    linear-gradient(135deg, #ECEAF2 0%, #F4F2F7 55%, #E8E4F0 100%);
+}
+.dark .cover-obsidian {
+  background:
+    radial-gradient(ellipse at 18% 0%, rgba(76, 29, 149, 0.38), transparent 60%),
+    radial-gradient(ellipse at 82% 100%, rgba(30, 12, 62, 0.55), transparent 62%),
+    linear-gradient(135deg, #09070E 0%, #120B1F 50%, #060509 100%);
+}
+
+.cover-dusk {
+  background:
+    radial-gradient(ellipse at 25% 20%, rgba(91, 33, 182, 0.14), transparent 60%),
+    linear-gradient(135deg, #EFEBF4 0%, #E7E3EE 55%, #F2EFF6 100%);
+}
+.dark .cover-dusk {
+  background:
+    radial-gradient(ellipse at 25% 20%, rgba(88, 28, 135, 0.36), transparent 60%),
+    radial-gradient(ellipse at 80% 80%, rgba(46, 16, 101, 0.42), transparent 62%),
+    linear-gradient(135deg, #0B0712 0%, #170D28 55%, #07050B 100%);
+}
+
+.cover-pine {
+  background:
+    radial-gradient(ellipse at 15% 40%, rgba(23, 106, 69, 0.14), transparent 60%),
+    linear-gradient(135deg, #EBF1EE 0%, #F0F3F2 55%, #E7ECEB 100%);
+}
+.dark .cover-pine {
+  background:
+    radial-gradient(ellipse at 15% 40%, rgba(20, 83, 62, 0.34), transparent 60%),
+    radial-gradient(ellipse at 85% 20%, rgba(46, 16, 101, 0.32), transparent 60%),
+    linear-gradient(135deg, #070B0A 0%, #0D1418 55%, #09070E 100%);
+}
+
+.cover-graphite {
+  background:
+    linear-gradient(90deg, rgba(76, 29, 149, 0.05) 1px, transparent 1px),
+    linear-gradient(0deg, rgba(76, 29, 149, 0.05) 1px, transparent 1px),
+    linear-gradient(135deg, #F2EFF6 0%, #EBE7F2 50%, #F4F2F7 100%);
+  background-size: 28px 28px, 28px 28px, 100% 100%;
+}
+.dark .cover-graphite {
+  background:
+    linear-gradient(90deg, rgba(109, 40, 217, 0.09) 1px, transparent 1px),
+    linear-gradient(0deg, rgba(109, 40, 217, 0.09) 1px, transparent 1px),
+    linear-gradient(135deg, #09070D 0%, #110C1B 50%, #07060A 100%);
+  background-size: 28px 28px, 28px 28px, 100% 100%;
+}
+
+.cover-amber {
+  background:
+    radial-gradient(ellipse at 70% 10%, rgba(154, 85, 18, 0.14), transparent 58%),
+    radial-gradient(ellipse at 20% 90%, rgba(76, 29, 149, 0.12), transparent 60%),
+    linear-gradient(135deg, #F4F0F7 0%, #EFEBF2 55%, #F6F3F8 100%);
+}
+.dark .cover-amber {
+  background:
+    radial-gradient(ellipse at 70% 10%, rgba(91, 33, 182, 0.34), transparent 58%),
+    radial-gradient(ellipse at 20% 90%, rgba(59, 7, 100, 0.42), transparent 60%),
+    linear-gradient(135deg, #0A0710 0%, #150C24 55%, #07060A 100%);
+}
+
+.cover-slate {
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(76, 29, 149, 0.16), transparent 65%),
+    linear-gradient(180deg, #EBE7F2 0%, #F1EFF5 60%, #F8F7FA 100%);
+}
+.dark .cover-slate {
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(67, 24, 130, 0.42), transparent 65%),
+    linear-gradient(180deg, #100B1C 0%, #0A0811 60%, #07060A 100%);
+}

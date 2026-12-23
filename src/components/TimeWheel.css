@@ -1,0 +1,107 @@
+.tw-root {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 0;
+  padding: 0 10px;
+  border-radius: 14px;
+  background-color: var(--tw-surface, #110e19);
+  border: 1px solid var(--hairline-strong, rgba(109, 40, 217, 0.32));
+  color: var(--tw-ink, #f4f2f8);
+  font-family: var(--font-sans, "Sora", sans-serif);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  overflow: hidden;
+}
+
+.tw-root.tw-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.tw-selection {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  border-radius: 10px;
+  background-color: var(--tw-selection, #2e1065);
+  border: 1px solid rgba(109, 40, 217, 0.42);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.tw-fade {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.tw-fade-top {
+  top: 0;
+  background: linear-gradient(
+    to bottom,
+    var(--tw-surface, #110e19) 12%,
+    transparent 100%
+  );
+}
+
+.tw-fade-bottom {
+  bottom: 0;
+  background: linear-gradient(
+    to top,
+    var(--tw-surface, #110e19) 12%,
+    transparent 100%
+  );
+}
+
+.tw-col {
+  position: relative;
+  z-index: 2;
+  overflow: hidden;
+  outline: none;
+  cursor: grab;
+  border-radius: 8px;
+}
+
+.tw-col:active {
+  cursor: grabbing;
+}
+
+.tw-col:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--accent-hover, #6d28d9);
+}
+
+.tw-item {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--tw-ink, #f4f2f8);
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.tw-sep {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  padding: 0 2px;
+  color: var(--tw-ink, #f4f2f8);
+  opacity: 0.72;
+  pointer-events: none;
+}
