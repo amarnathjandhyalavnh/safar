@@ -15,15 +15,11 @@ export interface SlideCommitProps {
   label?: string;
   doneLabel?: string;
   errorLabel?: string;
-  /** Called when the handle crosses the commit threshold. Return `false` or reject to show the error state. */
   onConfirm?: () => void | boolean | Promise<void | boolean>;
   onDone?: () => void;
   onError?: (reason: unknown) => void;
-  /** Controlled completion state for persistent tasks. */
   completed?: boolean;
-  /** Called when a completed slider is clicked or nudged back to undo completion. */
   onUndo?: () => void;
-  /** Keep the slider in the done state instead of auto-resetting after `holdMs`. */
   persistDone?: boolean;
   trackColor?: string;
   handleColor?: string;
@@ -34,25 +30,22 @@ export interface SlideCommitProps {
   width?: number | string;
   height?: number;
   radius?: number;
-  /** Spring speed tuning factor (default 50). Higher feels snappier. */
   speed?: number;
-  /** Bounce factor when the handle springs back after an incomplete slide (0–1). */
   returnBounce?: number;
-  /** Subtle scale dip on landing (e.g. 0.026). */
   landingDip?: number;
-  /** Delay before resetting after error (or after done when `persistDone` is false). */
   holdMs?: number;
   disabled?: boolean;
   className?: string;
   ariaLabel?: string;
 }
 
-const COMMIT_THRESHOLD = 0.8;
+const COMMIT_THRESHOLD = 0.72;
+const UNDO_THRESHOLD = 0.35;
 
 export default function SlideCommit({
-  label = 'Slide to complete',
+  label = 'Slide',
   doneLabel = 'Done',
-  errorLabel = 'Try again',
+  errorLabel = 'Retry',
   onConfirm,
   onDone,
   onError,
@@ -65,13 +58,13 @@ export default function SlideCommit({
   handleIconColor,
   successColor = '#22c55e',
   dangerColor = '#e5484d',
-  width = 280,
-  height = 56,
-  radius = 28,
-  speed = 50,
-  returnBounce = 0.38,
-  landingDip = 0.026,
-  holdMs = 1500,
+  width = 112,
+  height = 24,
+  radius = 12,
+  speed = 55,
+  returnBounce = 0.32,
+  landingDip = 0.03,
+  holdMs = 1400,
   disabled = false,
   className = '',
   ariaLabel,
@@ -84,13 +77,15 @@ export default function SlideCommit({
     completed ? 'done' : 'idle'
   );
   const [measuredWidth, setMeasuredWidth] = useState<number>(
-    typeof width === 'number' ? width : 160
+    typeof width === 'number' ? width : 112
   );
   const [hoveredDone, setHoveredDone] = useState(false);
 
   const trackRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<number | null>(null);
   const draggingRef = useRef(false);
+  const dragModeRef = useRef<'commit' | 'undo'>('commit');
+  const dragMovedRef = useRef(false);
   const dragStartXRef = useRef(0);
   const dragStartValRef = useRef(0);
   const mountedRef = useRef(true);
@@ -102,23 +97,29 @@ export default function SlideCommit({
         : 'idle'
       : internalState;
 
-  const pad = Math.max(3, Math.round(height * 0.09));
+  // Exact symmetric concentric geometry (borderless track uses inset box-shadow ring)
+  const pad = height <= 22 ? 2 : 3;
   const handleSize = Math.max(16, height - pad * 2);
+  const innerRadius = Math.max(4, Math.min(radius, height / 2));
+  const handleRadius = Math.max(4, innerRadius - pad);
   const maxTravel = Math.max(0, measuredWidth - handleSize - pad * 2);
-  const iconSize = Math.max(12, Math.round(handleSize * 0.54));
-  const fontSize = height <= 26 ? 10.5 : height <= 34 ? 11.5 : height <= 44 ? 12.5 : 13.5;
+  const iconSize = Math.max(10, Math.round(handleSize * 0.62));
+  const fontSize = height <= 22 ? 10 : height <= 28 ? 10.5 : height <= 38 ? 12 : 13;
 
   const x = useMotionValue(completed ? maxTravel : 0);
   const scale = useMotionValue(1);
   const shakeX = useMotionValue(0);
+  const knobScaleX = useMotionValue(1);
 
-  const progress = useTransform(x, (val) => (maxTravel > 0 ? Math.min(1, Math.max(0, val / maxTravel)) : 0));
-  const idleOpacity = useTransform(progress, [0, 0.55], [1, 0]);
-  const fillScaleX = useTransform(x, (val) => {
-    if (measuredWidth <= 0) return 0;
-    const rightEdge = val + handleSize + pad * 2;
-    return Math.min(1, Math.max(0, rightEdge / measuredWidth));
-  });
+  const progress = useTransform(x, (val) =>
+    maxTravel > 0 ? Math.min(1, Math.max(0, val / maxTravel)) : 0
+  );
+  const idleOpacity = useTransform(progress, [0, 0.42], [1, 0]);
+  const doneOpacity = useTransform(progress, [0.58, 1], [0, 1]);
+  const fillWidth = useTransform(x, (val) =>
+    Math.min(measuredWidth, Math.max(0, val + handleSize + pad * 2))
+  );
+  const fillOpacity = useTransform(progress, [0, 0.08, 1], [0, 0.9, 1]);
   const handleX = useTransform(x, (val) => val + pad);
 
   const clearResetTimer = useCallback(() => {
@@ -136,7 +137,6 @@ export default function SlideCommit({
     };
   }, [clearResetTimer]);
 
-  // Measure track width when responsive string width is passed
   useLayoutEffect(() => {
     if (typeof width === 'number') {
       setMeasuredWidth(width);
@@ -145,7 +145,7 @@ export default function SlideCommit({
     const el = trackRef.current;
     if (!el) return;
     const update = () => {
-      const next = el.getBoundingClientRect().width;
+      const next = el.clientWidth;
       if (next > 0) setMeasuredWidth(next);
     };
     update();
@@ -154,36 +154,34 @@ export default function SlideCommit({
     return () => ro.disconnect();
   }, [width]);
 
-  // Keep handle synced when controlled `completed` prop or track width changes
+  const springVisualDuration = Math.max(0.16, Math.min(0.42, 16 / Math.max(12, speed)));
+
   useEffect(() => {
     if (draggingRef.current) return;
-    if (state === 'done' || state === 'pending') {
-      animate(x, maxTravel, {
-        duration: reducedMotion ? 0 : 0.22,
-        ease: [0.22, 1, 0.36, 1],
-      });
-    } else if (state === 'idle') {
-      const bounce = Math.max(0, Math.min(0.85, returnBounce));
-      animate(x, 0, reducedMotion ? { duration: 0 } : {
-        type: 'spring',
-        bounce,
-        visualDuration: Math.max(0.18, Math.min(0.55, 22 / Math.max(10, speed))),
-      });
+    const target = state === 'done' || state === 'pending' ? maxTravel : 0;
+    if (reducedMotion) {
+      x.set(target);
+      return;
     }
-  }, [state, maxTravel, reducedMotion, returnBounce, speed, x]);
+    animate(x, target, {
+      type: 'spring',
+      bounce: state === 'done' ? 0.14 : Math.max(0, Math.min(0.75, returnBounce)),
+      visualDuration: springVisualDuration,
+    });
+  }, [state, maxTravel, reducedMotion, returnBounce, springVisualDuration, x]);
 
   const pulseLanding = useCallback(() => {
     if (reducedMotion || landingDip <= 0) return;
-    animate(scale, [1, 1 - landingDip, 1 + landingDip * 0.25, 1], {
-      duration: 0.28,
+    animate(scale, [1, 1 - landingDip, 1 + landingDip * 0.2, 1], {
+      duration: 0.24,
       ease: [0.22, 1, 0.36, 1],
     });
   }, [landingDip, reducedMotion, scale]);
 
   const triggerShake = useCallback(() => {
     if (reducedMotion) return;
-    animate(shakeX, [0, -5, 5, -3, 3, 0], {
-      duration: 0.34,
+    animate(shakeX, [0, -4, 4, -2.5, 2.5, 0], {
+      duration: 0.3,
       ease: 'easeInOut',
     });
   }, [reducedMotion, shakeX]);
@@ -201,7 +199,7 @@ export default function SlideCommit({
     clearResetTimer();
 
     animate(x, maxTravel, {
-      duration: reducedMotion ? 0 : Math.max(0.12, Math.min(0.26, 8 / Math.max(10, speed))),
+      duration: reducedMotion ? 0 : 0.18,
       ease: [0.22, 1, 0.36, 1],
     });
     pulseLanding();
@@ -258,7 +256,6 @@ export default function SlideCommit({
     reducedMotion,
     scheduleReset,
     shouldPersistDone,
-    speed,
     state,
     triggerShake,
     x,
@@ -272,38 +269,44 @@ export default function SlideCommit({
     onUndo();
   }, [clearResetTimer, disabled, onUndo, state]);
 
-  const springHome = useCallback(() => {
-    const bounce = Math.max(0, Math.min(0.85, returnBounce));
-    animate(
-      x,
-      0,
-      reducedMotion
-        ? { duration: 0 }
-        : {
-            type: 'spring',
-            bounce,
-            visualDuration: Math.max(0.2, Math.min(0.6, 22 / Math.max(10, speed))),
-          }
-    );
-  }, [reducedMotion, returnBounce, speed, x]);
+  const springTo = useCallback(
+    (target: number) => {
+      if (reducedMotion) {
+        x.set(target);
+        return;
+      }
+      animate(x, target, {
+        type: 'spring',
+        bounce: target === 0 ? Math.max(0, Math.min(0.75, returnBounce)) : 0.14,
+        visualDuration: springVisualDuration,
+      });
+    },
+    [reducedMotion, returnBounce, springVisualDuration, x]
+  );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (disabled || state === 'pending' || state === 'error') return;
-    if (state === 'done') {
-      return;
-    }
+    if (state === 'done' && !onUndo) return;
+
     e.preventDefault();
     draggingRef.current = true;
+    dragMovedRef.current = false;
+    dragModeRef.current = state === 'done' ? 'undo' : 'commit';
     dragStartXRef.current = e.clientX;
     dragStartValRef.current = x.get();
     e.currentTarget.setPointerCapture(e.pointerId);
+
+    if (!reducedMotion) {
+      animate(knobScaleX, 1.1, { duration: 0.12, ease: 'easeOut' });
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
-    if (!draggingRef.current || state !== 'idle') return;
+    if (!draggingRef.current) return;
     const dx = e.clientX - dragStartXRef.current;
+    if (Math.abs(dx) > 3) dragMovedRef.current = true;
     const next = Math.max(0, Math.min(maxTravel, dragStartValRef.current + dx));
     x.set(next);
   };
@@ -312,15 +315,32 @@ export default function SlideCommit({
     e.stopPropagation();
     if (!draggingRef.current) return;
     draggingRef.current = false;
+
+    if (!reducedMotion) {
+      animate(knobScaleX, 1, { duration: 0.14, ease: 'easeOut' });
+    }
+
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
-      // Ignore release failures when pointer capture was already dropped
+      // Ignore if pointer capture already released
     }
-    if (maxTravel <= 0 || x.get() / maxTravel >= COMMIT_THRESHOLD) {
+
+    const ratio = maxTravel > 0 ? x.get() / maxTravel : 1;
+
+    if (dragModeRef.current === 'undo') {
+      if (!dragMovedRef.current || ratio <= 1 - UNDO_THRESHOLD) {
+        handleUndo();
+      } else {
+        springTo(maxTravel);
+      }
+      return;
+    }
+
+    if (ratio >= COMMIT_THRESHOLD) {
       void commitSlide();
     } else {
-      springHome();
+      springTo(0);
     }
   };
 
@@ -348,19 +368,22 @@ export default function SlideCommit({
     }
   };
 
-  const resolvedTrackBg =
-    state === 'done'
-      ? `color-mix(in srgb, ${successColor} 20%, ${trackColor})`
-      : state === 'error'
-      ? `color-mix(in srgb, ${dangerColor} 20%, ${trackColor})`
-      : trackColor;
+  const hasIdleLabel = Boolean(label && label.trim().length > 0);
+  const labelOffset = Math.round(handleSize * 0.85);
 
-  const resolvedBorderColor =
+  const ringColor =
     state === 'done'
-      ? `color-mix(in srgb, ${successColor} 58%, transparent)`
+      ? `color-mix(in srgb, ${successColor} 55%, transparent)`
       : state === 'error'
       ? `color-mix(in srgb, ${dangerColor} 65%, transparent)`
-      : undefined;
+      : 'var(--hairline-strong, rgba(109, 40, 217, 0.28))';
+
+  const resolvedTrackBg =
+    state === 'done'
+      ? `color-mix(in srgb, ${successColor} 18%, ${trackColor})`
+      : state === 'error'
+      ? `color-mix(in srgb, ${dangerColor} 18%, ${trackColor})`
+      : trackColor;
 
   const resolvedHandleBg =
     state === 'done'
@@ -379,9 +402,7 @@ export default function SlideCommit({
       ? successColor
       : state === 'error'
       ? dangerColor
-      : labelColor ?? 'var(--ink-secondary, #a1a1aa)';
-
-  const handlePadLeft = Math.round(handleSize * 0.72);
+      : labelColor ?? 'var(--ink-muted, #8e86a0)';
 
   return (
     <motion.div
@@ -392,14 +413,14 @@ export default function SlideCommit({
       aria-label={
         ariaLabel ??
         (state === 'done'
-          ? `${doneLabel}. Press Enter to undo.`
-          : `${label}. Drag right or press Enter to complete.`)
+          ? `${doneLabel}. Click or slide left to undo.`
+          : `${label || 'Slide to complete'}. Drag right or press Enter to complete.`)
       }
       data-state={state}
-      data-reduced-motion={reducedMotion ? 'true' : 'false'}
       onClick={handleTrackClick}
       onKeyDown={handleKeyDown}
       onMouseDown={(e) => e.stopPropagation()}
+      onDragStart={(e) => e.preventDefault()}
       onMouseEnter={() => {
         if (state === 'done') setHoveredDone(true);
       }}
@@ -408,37 +429,37 @@ export default function SlideCommit({
       style={{
         width: typeof width === 'number' ? `${width}px` : width,
         height: `${height}px`,
-        borderRadius: `${radius}px`,
+        borderRadius: `${innerRadius}px`,
         backgroundColor: resolvedTrackBg,
-        borderColor: resolvedBorderColor,
-        opacity: disabled ? 0.5 : 1,
+        boxShadow: `inset 0 0 0 1px ${ringColor}, inset 0 1px 2px rgba(0, 0, 0, 0.22)`,
+        opacity: disabled ? 0.45 : 1,
         scale,
         x: shakeX,
       }}
-      title={state === 'done' && onUndo ? 'Click to undo completion' : undefined}
+      title={state === 'done' && onUndo ? 'Click or slide left to undo' : undefined}
     >
-      {/* Drag progress fill */}
+      {/* Fluid progress rail fill */}
       <motion.div
         className="slide-commit__fill"
         style={{
-          scaleX: state === 'done' ? 1 : fillScaleX,
+          width: state === 'done' ? '100%' : fillWidth,
+          opacity: state === 'done' ? 0.28 : fillOpacity,
           backgroundColor:
             state === 'error'
-              ? `color-mix(in srgb, ${dangerColor} 22%, transparent)`
-              : `color-mix(in srgb, ${successColor} 24%, transparent)`,
-          opacity: state === 'idle' ? 0.92 : 0.45,
+              ? `color-mix(in srgb, ${dangerColor} 32%, transparent)`
+              : `color-mix(in srgb, ${successColor} 28%, transparent)`,
         }}
       />
 
-      {/* Idle label with subtle sheen */}
-      {state === 'idle' && (
+      {/* Idle label (omitted automatically when compact/empty) */}
+      {state === 'idle' && hasIdleLabel && (
         <motion.span
-          className="slide-commit__label slide-commit__label--idle"
+          className="slide-commit__label"
           style={{
             opacity: idleOpacity,
             fontSize,
             color: resolvedLabelColor,
-            paddingLeft: `${handlePadLeft}px`,
+            paddingLeft: `${labelOffset}px`,
             paddingRight: '8px',
           }}
         >
@@ -446,24 +467,25 @@ export default function SlideCommit({
         </motion.span>
       )}
 
-      {/* Pending / Done / Error label */}
-      {state !== 'idle' && (
-        <span
+      {/* Done / Pending / Error label */}
+      {state !== 'idle' && (hasIdleLabel || state === 'pending' || state === 'error') && (
+        <motion.span
           className="slide-commit__label"
           style={{
+            opacity: state === 'done' ? doneOpacity : 1,
             fontSize,
             color: resolvedLabelColor,
             paddingLeft: '8px',
-            paddingRight: state === 'done' || state === 'error' ? `${handlePadLeft}px` : '8px',
+            paddingRight: `${labelOffset}px`,
           }}
         >
           {state === 'pending' && 'Saving…'}
           {state === 'done' && (hoveredDone && onUndo ? 'Undo' : doneLabel)}
           {state === 'error' && errorLabel}
-        </span>
+        </motion.span>
       )}
 
-      {/* Draggable handle */}
+      {/* Concentric draggable handle */}
       <motion.button
         type="button"
         tabIndex={-1}
@@ -473,6 +495,7 @@ export default function SlideCommit({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
+        onDragStart={(e) => e.preventDefault()}
         onClick={(e) => {
           e.stopPropagation();
           if (state === 'done' && onUndo) {
@@ -483,14 +506,20 @@ export default function SlideCommit({
         style={{
           width: `${handleSize}px`,
           height: `${handleSize}px`,
-          borderRadius: `${Math.max(4, radius - pad)}px`,
+          borderRadius: `${handleRadius}px`,
           x: handleX,
           y: '-50%',
+          scaleX: knobScaleX,
           backgroundColor: resolvedHandleBg,
           color: resolvedHandleIconColor,
         }}
       >
-        {state === 'idle' && <ChevronsRight style={{ width: iconSize, height: iconSize }} strokeWidth={2.5} />}
+        {state === 'idle' && (
+          <ChevronsRight
+            style={{ width: iconSize, height: iconSize, transform: 'translateX(0.5px)' }}
+            strokeWidth={2.5}
+          />
+        )}
         {state === 'pending' && (
           <Loader2
             className="slide-commit__spinner"
@@ -500,11 +529,16 @@ export default function SlideCommit({
         )}
         {state === 'done' &&
           (hoveredDone && onUndo ? (
-            <RotateCcw style={{ width: Math.max(10, iconSize - 1), height: Math.max(10, iconSize - 1) }} strokeWidth={2.5} />
+            <RotateCcw
+              style={{ width: Math.max(9, iconSize - 1), height: Math.max(9, iconSize - 1) }}
+              strokeWidth={2.5}
+            />
           ) : (
             <Check style={{ width: iconSize, height: iconSize }} strokeWidth={2.8} />
           ))}
-        {state === 'error' && <AlertCircle style={{ width: iconSize, height: iconSize }} strokeWidth={2.5} />}
+        {state === 'error' && (
+          <AlertCircle style={{ width: iconSize, height: iconSize }} strokeWidth={2.5} />
+        )}
       </motion.button>
     </motion.div>
   );

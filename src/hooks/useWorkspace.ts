@@ -28,6 +28,11 @@ import {
   parseTimeToMinutes,
 } from '../utils/dates';
 import {
+  getClientFallbackQuote,
+  getClientFallbackReminder,
+} from '../utils/fallbacks';
+import {
+  BACKLOG_PAGE_ID,
   createEmptyWorkspace,
   createSeedWorkspace,
   loadWorkspace,
@@ -240,6 +245,41 @@ export function useWorkspace() {
     [pages, tomorrowKey]
   );
 
+  // Guarantee the dedicated Someday Backlog page always exists even for older saved workspaces
+  useEffect(() => {
+    if (!pages.some((p) => p.id === BACKLOG_PAGE_ID)) {
+      const now = Date.now();
+      setPages((prev) =>
+        prev.some((p) => p.id === BACKLOG_PAGE_ID)
+          ? prev
+          : [
+              ...prev,
+              {
+                id: BACKLOG_PAGE_ID,
+                title: 'Someday Backlog',
+                kind: 'custom',
+                icon: 'inbox',
+                cover: null,
+                parentId: null,
+                isExpanded: true,
+                createdAt: now,
+                updatedAt: now,
+              },
+            ]
+      );
+    }
+  }, [pages]);
+
+  const backlogItems = useMemo(
+    () => blocks.filter((b) => b.pageId === BACKLOG_PAGE_ID && b.type === 'todo'),
+    [blocks]
+  );
+
+  const backlogCount = useMemo(
+    () => backlogItems.filter((b) => !b.checked).length,
+    [backlogItems]
+  );
+
   const activePage = useMemo(
     () => pages.find((p) => p.id === activePageId) || todayPage || pages[0] || null,
     [pages, activePageId, todayPage]
@@ -286,6 +326,20 @@ export function useWorkspace() {
       if (!force && quoteRequestedForDateRef.current === todayKey) return;
       quoteRequestedForDateRef.current = todayKey;
 
+      const isStaticHost =
+        typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io');
+      if (isStaticHost) {
+        setDailyQuote(
+          getClientFallbackQuote(
+            pendingTasks,
+            todayKey,
+            dailyQuoteRef.current?.quote || ''
+          )
+        );
+        setQuoteLoading(false);
+        return;
+      }
+
       setQuoteLoading(true);
       setQuoteError(null);
       try {
@@ -302,10 +356,12 @@ export function useWorkspace() {
         });
         const data = await parseJsonSafe(res);
         if (!res.ok || !data || typeof data.quote !== 'string') {
-          setQuoteError(
-            typeof data?.error === 'string'
-              ? data.error
-              : 'Could not generate today’s quote.'
+          setDailyQuote(
+            getClientFallbackQuote(
+              pendingTasks,
+              todayKey,
+              dailyQuoteRef.current?.quote || ''
+            )
           );
           return;
         }
@@ -319,7 +375,13 @@ export function useWorkspace() {
           generatedAt: typeof data.generatedAt === 'number' ? data.generatedAt : Date.now(),
         });
       } catch {
-        setQuoteError('Unable to reach the AI quote service right now.');
+        setDailyQuote(
+          getClientFallbackQuote(
+            pendingTasks,
+            todayKey,
+            dailyQuoteRef.current?.quote || ''
+          )
+        );
       } finally {
         setQuoteLoading(false);
       }
@@ -367,6 +429,33 @@ export function useWorkspace() {
         return s !== null && s > nowMins;
       });
 
+      const isStaticHost =
+        typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io');
+      const activeLabelStatic = currentBlock
+        ? `${formatTimeRange(currentBlock.startTime, currentBlock.endTime)} — ${currentBlock.content}`
+        : '';
+      const nextLabelStatic = upcomingBlock
+        ? `${formatTimeRange(upcomingBlock.startTime, upcomingBlock.endTime)} — ${upcomingBlock.content}`
+        : '';
+      const taskLabelsStatic = pending.map((b) =>
+        b.startTime
+          ? `${formatTimeRange(b.startTime, b.endTime)} — ${b.content.trim()}`
+          : b.content.trim()
+      );
+      if (isStaticHost) {
+        setReminder(
+          getClientFallbackReminder(
+            taskLabelsStatic,
+            completedCount,
+            todayTodos.length,
+            activeLabelStatic,
+            nextLabelStatic
+          )
+        );
+        setReminderVisible(true);
+        return;
+      }
+
       setReminderLoading(true);
       setReminderError(null);
       if (showAsBanner) setReminderVisible(true);
@@ -393,12 +482,27 @@ export function useWorkspace() {
           }),
         });
         const data = await parseJsonSafe(res);
+        const activeLabel = currentBlock
+          ? `${formatTimeRange(currentBlock.startTime, currentBlock.endTime)} — ${currentBlock.content}`
+          : '';
+        const nextLabel = upcomingBlock
+          ? `${formatTimeRange(upcomingBlock.startTime, upcomingBlock.endTime)} — ${upcomingBlock.content}`
+          : '';
+        const taskLabels = pending.map((b) =>
+          b.startTime
+            ? `${formatTimeRange(b.startTime, b.endTime)} — ${b.content.trim()}`
+            : b.content.trim()
+        );
         if (!res.ok || !data || typeof data.headline !== 'string' || typeof data.message !== 'string') {
-          setReminderError(
-            typeof data?.error === 'string'
-              ? data.error
-              : 'Could not generate reminder.'
+          const fallbackMsg = getClientFallbackReminder(
+            taskLabels,
+            completedCount,
+            todayTodos.length,
+            activeLabel,
+            nextLabel
           );
+          setReminder(fallbackMsg);
+          setReminderVisible(true);
           return;
         }
         const msg: ReminderMessage = {
@@ -420,7 +524,27 @@ export function useWorkspace() {
           }
         }
       } catch {
-        setReminderError('Unable to reach the AI reminder service right now.');
+        const activeLabel = currentBlock
+          ? `${formatTimeRange(currentBlock.startTime, currentBlock.endTime)} — ${currentBlock.content}`
+          : '';
+        const nextLabel = upcomingBlock
+          ? `${formatTimeRange(upcomingBlock.startTime, upcomingBlock.endTime)} — ${upcomingBlock.content}`
+          : '';
+        const taskLabels = pending.map((b) =>
+          b.startTime
+            ? `${formatTimeRange(b.startTime, b.endTime)} — ${b.content.trim()}`
+            : b.content.trim()
+        );
+        setReminder(
+          getClientFallbackReminder(
+            taskLabels,
+            completedCount,
+            todayTodos.length,
+            activeLabel,
+            nextLabel
+          )
+        );
+        setReminderVisible(true);
       } finally {
         setReminderLoading(false);
       }
@@ -934,6 +1058,108 @@ export function useWorkspace() {
     [pushUndo, showToast, tomorrowKey]
   );
 
+  const addBacklogTask = useCallback(
+    (content: string) => {
+      const trimmed = content.trim();
+      if (!trimmed) return;
+      const now = Date.now();
+      setPages((prev) =>
+        prev.some((p) => p.id === BACKLOG_PAGE_ID)
+          ? prev
+          : [
+              ...prev,
+              {
+                id: BACKLOG_PAGE_ID,
+                title: 'Someday Backlog',
+                kind: 'custom',
+                icon: 'inbox',
+                cover: null,
+                parentId: null,
+                isExpanded: true,
+                createdAt: now,
+                updatedAt: now,
+              },
+            ]
+      );
+      setBlocks((prev) => {
+        const existing = prev.filter((b) => b.pageId === BACKLOG_PAGE_ID);
+        const maxOrder = existing.reduce((m, b) => Math.max(m, b.order), -1);
+        const block: Block = {
+          ...createEmptyBlock(BACKLOG_PAGE_ID, 'todo', trimmed),
+          order: maxOrder + 1,
+          carriedFromDate: null,
+        };
+        return [...prev, block];
+      });
+      showToast('Added to Someday Backlog', false);
+    },
+    [showToast]
+  );
+
+  const moveBlockToBacklog = useCallback(
+    (sourceId: string) => {
+      const source = blocksRef.current.find((b) => b.id === sourceId);
+      if (!source || source.pageId === BACKLOG_PAGE_ID) return;
+      pushUndo('move to Someday Backlog');
+      const now = Date.now();
+      const originPage = pagesRef.current.find((p) => p.id === source.pageId);
+      const stampDate =
+        source.carriedFromDate ||
+        (originPage?.kind === 'daily' && originPage.dateKey ? originPage.dateKey : todayKey);
+      setPages((prev) =>
+        prev.some((p) => p.id === BACKLOG_PAGE_ID)
+          ? prev
+          : [
+              ...prev,
+              {
+                id: BACKLOG_PAGE_ID,
+                title: 'Someday Backlog',
+                kind: 'custom',
+                icon: 'inbox',
+                cover: null,
+                parentId: null,
+                isExpanded: true,
+                createdAt: now,
+                updatedAt: now,
+              },
+            ]
+      );
+      setBlocks((prev) =>
+        moveBlockToTarget(prev, sourceId, BACKLOG_PAGE_ID, null, 'end', {
+          clearCarriedFrom: false,
+        }).map((b) =>
+          b.id === sourceId
+            ? {
+                ...b,
+                checked: false,
+                startTime: null,
+                endTime: null,
+                carriedFromDate: stampDate,
+              }
+            : b
+        )
+      );
+      showToast('Moved to Someday Backlog', true);
+    },
+    [pushUndo, showToast, todayKey]
+  );
+
+  const moveBacklogToDay = useCallback(
+    (blockId: string, target: 'today' | 'tomorrow') => {
+      const targetKey = target === 'today' ? todayKey : tomorrowKey;
+      const ensured = ensureDailyPage(pagesRef.current, targetKey);
+      if (ensured.created) setPages(ensured.pages);
+      pushUndo(`push to ${target === 'today' ? 'Today' : 'Tomorrow'}`);
+      setBlocks((prev) =>
+        moveBlockToTarget(prev, blockId, ensured.page.id, null, 'end', {
+          clearCarriedFrom: true,
+        })
+      );
+      showToast(`Pushed to ${target === 'today' ? 'Today' : 'Tomorrow'}`, true);
+    },
+    [pushUndo, showToast, todayKey, tomorrowKey]
+  );
+
   const jumpToBlock = useCallback((pageId: string, blockId: string) => {
     setActivePageId(pageId);
     setHighlightBlockId(blockId);
@@ -1043,6 +1269,9 @@ export function useWorkspace() {
     setActivePageId,
     todayPage,
     tomorrowPage,
+    backlogPageId: BACKLOG_PAGE_ID,
+    backlogItems,
+    backlogCount,
     splitTomorrow,
     setSplitTomorrow,
     theme,
@@ -1096,6 +1325,9 @@ export function useWorkspace() {
     outdent,
     reorderByDelta,
     moveBlock,
+    moveBlockToBacklog,
+    addBacklogTask,
+    moveBacklogToDay,
     moveUnfinishedToTomorrow,
     jumpToBlock,
     focusBlock,

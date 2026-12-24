@@ -11,6 +11,7 @@ import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { PageView } from './components/PageView';
 import { RecapView } from './components/RecapView';
+import { BacklogView } from './components/BacklogView';
 import { SlashMenu, filterSlashCommands } from './components/SlashMenu';
 import { SearchModal } from './components/SearchModal';
 import { ReminderBanner } from './components/ReminderPopover';
@@ -24,7 +25,7 @@ export default function App() {
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
   const [searchOpen, setSearchOpen] = useState(false);
-  const [activeView, setActiveView] = useState<'page' | 'recap'>('page');
+  const [activeView, setActiveView] = useState<'page' | 'recap' | 'backlog'>('page');
 
   const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<ActiveDropTarget>(null);
@@ -193,6 +194,12 @@ export default function App() {
           ws.setSplitTomorrow(false);
           setActiveView('recap');
         }}
+        backlogPageId={ws.backlogPageId}
+        backlogCount={ws.backlogCount}
+        onOpenBacklog={() => {
+          ws.setSplitTomorrow(false);
+          setActiveView('backlog');
+        }}
         todayKey={ws.todayKey}
         tomorrowKey={ws.tomorrowKey}
         theme={ws.theme}
@@ -272,6 +279,17 @@ export default function App() {
                 }}
               />
             </div>
+          ) : activeView === 'backlog' ? (
+            <div className="flex-1 min-w-0 min-h-0 h-full overflow-hidden">
+              <BacklogView
+                items={ws.backlogItems}
+                todayKey={ws.todayKey}
+                onAddTask={ws.addBacklogTask}
+                onUpdateContent={(id, content) => ws.updateBlock(id, { content })}
+                onPushToDay={ws.moveBacklogToDay}
+                onDelete={(id) => ws.deleteBlock(id)}
+              />
+            </div>
           ) : showSplit && ws.todayPage && ws.tomorrowPage ? (
             <div className="flex-1 min-w-0 grid grid-cols-1 lg:grid-cols-2 h-full">
               <div
@@ -320,6 +338,8 @@ export default function App() {
                   onMoveToPage={(blockId, destId) =>
                     ws.moveBlock(blockId, destId, null, 'end')
                   }
+                  backlogPageId={ws.backlogPageId}
+                  onMoveToBacklog={ws.moveBlockToBacklog}
                   onMoveUnfinishedToTomorrow={ws.moveUnfinishedToTomorrow}
                   onFocusAdjacent={handleFocusAdjacent}
                   slashMenu={slashMenu}
@@ -371,6 +391,8 @@ export default function App() {
                   onMoveToPage={(blockId, destId) =>
                     ws.moveBlock(blockId, destId, null, 'end')
                   }
+                  backlogPageId={ws.backlogPageId}
+                  onMoveToBacklog={ws.moveBlockToBacklog}
                   onMoveUnfinishedToTomorrow={ws.moveUnfinishedToTomorrow}
                   onFocusAdjacent={handleFocusAdjacent}
                   slashMenu={slashMenu}
@@ -424,6 +446,8 @@ export default function App() {
                   onMoveToPage={(blockId, destId) =>
                     ws.moveBlock(blockId, destId, null, 'end')
                   }
+                  backlogPageId={ws.backlogPageId}
+                  onMoveToBacklog={ws.moveBlockToBacklog}
                   onMoveUnfinishedToTomorrow={ws.moveUnfinishedToTomorrow}
                   onFocusAdjacent={handleFocusAdjacent}
                   slashMenu={slashMenu}
@@ -455,13 +479,21 @@ export default function App() {
         todayKey={ws.todayKey}
         onSelectPage={(pageId) => {
           ws.setSplitTomorrow(false);
-          setActiveView('page');
-          ws.setActivePageId(pageId);
+          if (pageId === ws.backlogPageId) {
+            setActiveView('backlog');
+          } else {
+            setActiveView('page');
+            ws.setActivePageId(pageId);
+          }
         }}
         onJumpToBlock={(pageId, blockId) => {
           ws.setSplitTomorrow(false);
-          setActiveView('page');
-          ws.jumpToBlock(pageId, blockId);
+          if (pageId === ws.backlogPageId) {
+            setActiveView('backlog');
+          } else {
+            setActiveView('page');
+            ws.jumpToBlock(pageId, blockId);
+          }
         }}
       />
 

@@ -5,6 +5,7 @@ import {
   Clock,
   Copy,
   GripVertical,
+  Inbox,
   Indent,
   Info,
   Outdent,
@@ -40,6 +41,7 @@ export interface BlockItemProps {
   pageId: string;
   todayPageId: string | null;
   tomorrowPageId: string | null;
+  backlogPageId?: string | null;
   isTodayPage: boolean;
   isTomorrowPage: boolean;
   focusBlockId: string | null;
@@ -80,6 +82,7 @@ export interface BlockItemProps {
   onOutdent: (blockId: string) => void;
   onReorderByDelta: (blockId: string, delta: -1 | 1) => void;
   onMoveToPage: (blockId: string, targetPageId: string) => void;
+  onMoveToBacklog?: (blockId: string) => void;
   onFocusAdjacent: (blockId: string, direction: 'prev' | 'next') => void;
   slashMenu: SlashMenuState | null;
   onOpenSlashMenu: (state: SlashMenuState) => void;
@@ -120,6 +123,7 @@ export function BlockItem(props: BlockItemProps) {
     pageId,
     todayPageId,
     tomorrowPageId,
+    backlogPageId,
     isTodayPage,
     isTomorrowPage,
     focusBlockId,
@@ -145,6 +149,7 @@ export function BlockItem(props: BlockItemProps) {
     onOutdent,
     onReorderByDelta,
     onMoveToPage,
+    onMoveToBacklog,
     onFocusAdjacent,
     slashMenu,
     onOpenSlashMenu,
@@ -696,10 +701,27 @@ export function BlockItem(props: BlockItemProps) {
                             <Play className="w-3.5 h-3.5" />
                           </button>
                         )}
+
+                        {onMoveToBacklog &&
+                          backlogPageId &&
+                          pageId !== backlogPageId &&
+                          !block.checked &&
+                          Boolean(block.carriedFromDate) && (
+                            <button
+                              type="button"
+                              onClick={() => onMoveToBacklog(block.id)}
+                              title="Send missed task to Someday Backlog"
+                              aria-label="Send to Someday Backlog"
+                              className="w-6 h-6 rounded flex items-center justify-center transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                              style={{ color: 'var(--saffron)' }}
+                            >
+                              <Inbox className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                       </div>
 
                       <SlideCommit
-                        label="Slide done"
+                        label="Slide"
                         doneLabel="Done"
                         completed={Boolean(block.checked)}
                         persistDone
@@ -712,18 +734,18 @@ export function BlockItem(props: BlockItemProps) {
                         trackColor="var(--surface-subtle)"
                         handleColor="var(--accent)"
                         handleIconColor="#FFFFFF"
-                        labelColor="var(--ink-secondary)"
+                        labelColor="var(--ink-muted)"
                         successColor="#22c55e"
                         dangerColor="#e5484d"
-                        width={132}
-                        height={28}
-                        radius={14}
-                        speed={50}
-                        returnBounce={0.38}
-                        landingDip={0.026}
+                        width={104}
+                        height={24}
+                        radius={12}
+                        speed={58}
+                        returnBounce={0.32}
+                        landingDip={0.03}
                         ariaLabel={
                           block.checked
-                            ? `Task completed: ${block.content || 'Untitled'}. Press Enter to undo.`
+                            ? `Task completed: ${block.content || 'Untitled'}. Click or slide left to undo.`
                             : `Slide to complete: ${block.content || 'Untitled'}`
                         }
                       />
@@ -1034,6 +1056,21 @@ export function BlockItem(props: BlockItemProps) {
               >
                 <ArrowRight className="w-3.5 h-3.5" style={{ color: 'var(--ink-muted)' }} />
                 <span>Move to Today</span>
+              </button>
+            )}
+
+            {onMoveToBacklog && backlogPageId && pageId !== backlogPageId && block.type === 'todo' && (
+              <button
+                type="button"
+                onClick={() => {
+                  onMoveToBacklog(block.id);
+                  setMenuOpen(false);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                style={{ color: 'var(--ink)' }}
+              >
+                <Inbox className="w-3.5 h-3.5" style={{ color: 'var(--accent-ink)' }} />
+                <span>Move to Someday Backlog</span>
               </button>
             )}
 

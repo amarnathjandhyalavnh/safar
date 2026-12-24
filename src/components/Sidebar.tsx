@@ -3,6 +3,7 @@ import {
   BarChart3,
   Calendar,
   CalendarPlus,
+  Inbox,
   Moon,
   Plus,
   Search,
@@ -27,8 +28,11 @@ interface SidebarProps {
   pages: Page[];
   blocks: Block[];
   activePageId: string;
-  activeView: 'page' | 'recap';
+  activeView: 'page' | 'recap' | 'backlog';
   onOpenRecap: () => void;
+  backlogPageId: string;
+  backlogCount: number;
+  onOpenBacklog: () => void;
   todayKey: string;
   tomorrowKey: string;
   theme: ThemeMode;
@@ -53,6 +57,9 @@ export function Sidebar({
   activePageId,
   activeView,
   onOpenRecap,
+  backlogPageId,
+  backlogCount,
+  onOpenBacklog,
   todayKey,
   tomorrowKey,
   theme,
@@ -97,7 +104,7 @@ export function Sidebar({
   const customPagesByParent = useMemo(() => {
     const map = new Map<string | null, Page[]>();
     for (const p of pages) {
-      if (p.kind !== 'custom') continue;
+      if (p.kind !== 'custom' || p.id === backlogPageId) continue;
       const key = p.parentId && pages.some((x) => x.id === p.parentId) ? p.parentId : null;
       const arr = map.get(key) || [];
       arr.push(p);
@@ -107,7 +114,7 @@ export function Sidebar({
       arr.sort((a, b) => a.createdAt - b.createdAt);
     }
     return map;
-  }, [pages]);
+  }, [pages, backlogPageId]);
 
   const handleDragOverPage = (e: React.DragEvent, pageId: string) => {
     if (!draggingBlockId) return;
@@ -258,7 +265,7 @@ export function Sidebar({
           style={{ color: 'var(--ink-strong)' }}
         >
           <ElectricLogo
-            src="/assets/aistudio/Neon_Purple_S_Emblem_4f925e3d.png"
+            src={`${import.meta.env.BASE_URL}assets/aistudio/Neon_Purple_S_Emblem_4f925e3d.png`}
             alt="Safar S Emblem"
             color="#ecc7ff"
             glowColor="#7c3aed"
@@ -395,6 +402,44 @@ export function Sidebar({
               )}
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              onOpenBacklog();
+              onCloseMobile();
+            }}
+            onDragOver={(e) => handleDragOverPage(e, backlogPageId)}
+            onDrop={(e) => handleDropOnPage(e, backlogPageId)}
+            style={{
+              backgroundColor: isDropHighlight(backlogPageId)
+                ? 'var(--accent-soft)'
+                : activeView === 'backlog'
+                ? 'var(--active-item)'
+                : 'transparent',
+              color:
+                activeView === 'backlog' || isDropHighlight(backlogPageId)
+                  ? 'var(--ink-strong)'
+                  : 'var(--ink)',
+              boxShadow: isDropHighlight(backlogPageId)
+                ? 'inset 0 0 0 1px var(--accent)'
+                : 'none',
+            }}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-[6px] rounded-md text-[13.5px] transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.05] ${
+              activeView === 'backlog' ? 'font-medium' : ''
+            }`}
+          >
+            <Inbox className="w-4 h-4 shrink-0" style={{ color: 'var(--accent-ink)' }} />
+            <span className="flex-1 text-left truncate">Someday Backlog</span>
+            {backlogCount > 0 && (
+              <span
+                className="font-mono-tabular text-[11px]"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                {backlogCount}
+              </span>
+            )}
+          </button>
 
           <button
             type="button"

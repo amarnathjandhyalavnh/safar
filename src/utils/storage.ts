@@ -44,6 +44,7 @@ function sanitizeDailyHistory(raw: unknown): Record<string, DailyStatEntry> {
 export const STORAGE_KEY = 'safar.workspace.v1';
 const LEGACY_STORAGE_KEY = 'daystack.workspace.v1';
 export const STORAGE_VERSION = 2;
+export const BACKLOG_PAGE_ID = 'page_backlog';
 
 export function createSeedWorkspace(): WorkspaceSnapshot {
   const todayKey = getTodayKey();
@@ -516,9 +517,20 @@ export function createEmptyWorkspace(): WorkspaceSnapshot {
     ...createDailyPage(tomorrowKey),
     icon: 'moon',
   };
+  const backlogPage: Page = {
+    id: BACKLOG_PAGE_ID,
+    title: 'Someday Backlog',
+    kind: 'custom',
+    icon: 'inbox',
+    cover: null,
+    parentId: null,
+    isExpanded: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
   return {
     version: STORAGE_VERSION,
-    pages: [todayPage, tomorrowPage],
+    pages: [todayPage, tomorrowPage, backlogPage],
     blocks: [
       {
         id: 'empty_first',

@@ -9,8 +9,9 @@
   -webkit-user-select: none;
   touch-action: none;
   box-sizing: border-box;
-  border: 1px solid var(--hairline-strong, rgba(109, 40, 217, 0.28));
-  transition: border-color 180ms ease, box-shadow 180ms ease;
+  border: 0;
+  padding: 0;
+  transition: background-color 180ms ease, box-shadow 180ms ease;
 }
 
 .slide-commit:focus-visible {
@@ -28,10 +29,12 @@
 
 .slide-commit__fill {
   position: absolute;
-  inset: 0;
-  transform-origin: left center;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: inherit;
   pointer-events: none;
-  will-change: transform, opacity;
+  will-change: width, opacity;
 }
 
 .slide-commit__label {
@@ -40,43 +43,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
   font-family: var(--font-sans, inherit);
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: 0.01em;
   white-space: nowrap;
   pointer-events: none;
   line-height: 1;
-}
-
-.slide-commit__label--idle {
-  position: relative;
-  overflow: hidden;
-}
-
-.slide-commit__label--idle::after {
-  content: '';
-  position: absolute;
-  inset: -4px -18px;
-  background: linear-gradient(
-    105deg,
-    transparent 35%,
-    rgba(255, 255, 255, 0.24) 50%,
-    transparent 65%
-  );
-  transform: translateX(-120%);
-  animation: slide-commit-shimmer 3.1s ease-in-out infinite;
-  pointer-events: none;
-}
-
-@keyframes slide-commit-shimmer {
-  0% {
-    transform: translateX(-120%);
-  }
-  55%,
-  100% {
-    transform: translateX(120%);
-  }
 }
 
 .slide-commit__handle {
@@ -90,9 +62,10 @@
   border: 0;
   padding: 0;
   cursor: grab;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.14) inset;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.38), 0 0 0 0.5px rgba(255, 255, 255, 0.2) inset;
   will-change: transform;
   touch-action: none;
+  transition: background-color 160ms ease, color 160ms ease;
 }
 
 .slide-commit__handle:active {
@@ -106,15 +79,5 @@
 @keyframes slide-commit-spin {
   to {
     transform: rotate(360deg);
-  }
-}
-
-.slide-commit[data-reduced-motion='true'] .slide-commit__label--idle {
-  animation: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .slide-commit__label--idle {
-    animation: none;
   }
 }

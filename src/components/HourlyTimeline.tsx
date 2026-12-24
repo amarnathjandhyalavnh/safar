@@ -655,7 +655,7 @@ export function HourlyTimeline({
                   </div>
 
                   <SlideCommit
-                    label="Slide"
+                    label=""
                     doneLabel="Done"
                     completed={Boolean(b.checked)}
                     persistDone
@@ -671,12 +671,12 @@ export function HourlyTimeline({
                     labelColor="var(--ink-secondary)"
                     successColor="#22c55e"
                     dangerColor="#e5484d"
-                    width={96}
-                    height={24}
-                    radius={12}
-                    speed={50}
-                    returnBounce={0.38}
-                    landingDip={0.026}
+                    width={64}
+                    height={22}
+                    radius={11}
+                    speed={58}
+                    returnBounce={0.32}
+                    landingDip={0.03}
                     ariaLabel={
                       b.checked
                         ? `Task completed: ${b.content || 'Untitled task'}. Press Enter to undo.`

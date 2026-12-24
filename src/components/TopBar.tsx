@@ -23,7 +23,7 @@ interface TopBarProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   activePage: Page | null;
-  activeView: 'page' | 'recap';
+  activeView: 'page' | 'recap' | 'backlog';
   onToggleRecap: () => void;
   todayKey: string;
   theme: ThemeMode;
@@ -139,6 +139,8 @@ export function TopBar({
           <span className="font-medium truncate" style={{ color: 'var(--ink-strong)' }}>
             {activeView === 'recap'
               ? 'Weekly Recap'
+              : activeView === 'backlog'
+              ? 'Someday Backlog'
               : splitTomorrow
               ? 'Today & Tomorrow'
               : breadcrumbTitle}

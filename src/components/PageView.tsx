@@ -97,6 +97,8 @@ interface PageViewProps {
   onOutdent: (blockId: string) => void;
   onReorderByDelta: (blockId: string, delta: -1 | 1) => void;
   onMoveToPage: (blockId: string, targetPageId: string) => void;
+  backlogPageId?: string | null;
+  onMoveToBacklog?: (blockId: string) => void;
   onMoveUnfinishedToTomorrow: (pageId: string) => void;
   onFocusAdjacent: (blockId: string, direction: 'prev' | 'next') => void;
   slashMenu: SlashMenuState | null;
@@ -145,6 +147,8 @@ export function PageView({
   onOutdent,
   onReorderByDelta,
   onMoveToPage,
+  backlogPageId = null,
+  onMoveToBacklog,
   onMoveUnfinishedToTomorrow,
   onFocusAdjacent,
   slashMenu,
@@ -635,6 +639,7 @@ export function PageView({
                     pageId={page.id}
                     todayPageId={todayPageId}
                     tomorrowPageId={tomorrowPageId}
+                    backlogPageId={backlogPageId}
                     isTodayPage={isTodayPage}
                     isTomorrowPage={isTomorrowPage}
                     focusBlockId={focusBlockId}
@@ -660,6 +665,7 @@ export function PageView({
                     onOutdent={onOutdent}
                     onReorderByDelta={onReorderByDelta}
                     onMoveToPage={onMoveToPage}
+                    onMoveToBacklog={onMoveToBacklog}
                     onFocusAdjacent={onFocusAdjacent}
                     slashMenu={slashMenu}
                     onOpenSlashMenu={onOpenSlashMenu}
