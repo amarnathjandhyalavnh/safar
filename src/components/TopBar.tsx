@@ -259,10 +259,11 @@ export function TopBar({
           onClick={onOpenReset}
           aria-label="Reset tasks or workspace"
           title="Reset tasks or workspace"
-          className="w-7 h-7 rounded-md flex items-center justify-center transition-colors shrink-0 hover:bg-black/5 dark:hover:bg-white/10"
+          className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[12px] font-medium transition-colors whitespace-nowrap shrink-0 hover:bg-black/5 dark:hover:bg-white/10"
           style={{ color: 'var(--ink-secondary)' }}
         >
-          <RotateCcw className="w-4 h-4" />
+          <RotateCcw className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Reset</span>
         </button>
 
         <button

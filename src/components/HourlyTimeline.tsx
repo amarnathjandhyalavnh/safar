@@ -654,35 +654,37 @@ export function HourlyTimeline({
                     </div>
                   </div>
 
-                  <SlideCommit
-                    label=""
-                    doneLabel="Done"
-                    completed={Boolean(b.checked)}
-                    persistDone
-                    onConfirm={() => {
-                      if (!b.checked) onToggleCheck(b.id);
-                    }}
-                    onUndo={() => {
-                      if (b.checked) onToggleCheck(b.id);
-                    }}
-                    trackColor="var(--canvas)"
-                    handleColor="var(--accent)"
-                    handleIconColor="#FFFFFF"
-                    labelColor="var(--ink-secondary)"
-                    successColor="#22c55e"
-                    dangerColor="#e5484d"
-                    width={64}
-                    height={22}
-                    radius={11}
-                    speed={58}
-                    returnBounce={0.32}
-                    landingDip={0.03}
-                    ariaLabel={
-                      b.checked
-                        ? `Task completed: ${b.content || 'Untitled task'}. Press Enter to undo.`
-                        : `Slide to complete: ${b.content || 'Untitled task'}`
-                    }
-                  />
+                  {b.content.trim().length > 0 && (
+                    <SlideCommit
+                      label=""
+                      doneLabel="Done"
+                      completed={Boolean(b.checked)}
+                      persistDone
+                      onConfirm={() => {
+                        if (!b.checked) onToggleCheck(b.id);
+                      }}
+                      onUndo={() => {
+                        if (b.checked) onToggleCheck(b.id);
+                      }}
+                      trackColor="var(--canvas)"
+                      handleColor="var(--accent)"
+                      handleIconColor="#FFFFFF"
+                      labelColor="var(--ink-secondary)"
+                      successColor="#22c55e"
+                      dangerColor="#e5484d"
+                      width={64}
+                      height={22}
+                      radius={11}
+                      speed={58}
+                      returnBounce={0.32}
+                      landingDip={0.03}
+                      ariaLabel={
+                        b.checked
+                          ? `Task completed: ${b.content}. Press Enter to undo.`
+                          : `Slide to complete: ${b.content}`
+                      }
+                    />
+                  )}
 
                   <div className="flex items-center gap-1 shrink-0 opacity-80 sm:opacity-0 sm:group-hover/slot:opacity-100 focus-within:opacity-100 transition-opacity">
                     {!b.checked && (

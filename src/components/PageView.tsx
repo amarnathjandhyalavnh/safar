@@ -312,46 +312,46 @@ export function PageView({
               />
             </>
           )}
-          <div className="absolute right-4 bottom-3 flex items-center gap-1.5 opacity-0 group-hover/cover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
-            <button
-              type="button"
-              onClick={() => {
-                setCoverError(null);
-                setCoverPickerOpen((v) => !v);
-              }}
-              className="px-2.5 py-1 rounded-md text-[12px] backdrop-blur-sm transition-colors whitespace-nowrap"
-              style={{
-                backgroundColor: 'var(--surface)',
-                border: '1px solid var(--hairline-strong)',
-                color: 'var(--ink-strong)',
-              }}
-            >
-              Change cover
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onSetCover(null);
-                setCoverError(null);
-                setCoverPickerOpen(false);
-              }}
-              aria-label="Remove cover"
-              className="p-1 rounded-md backdrop-blur-sm transition-colors"
-              style={{
-                backgroundColor: 'var(--surface)',
-                border: '1px solid var(--hairline-strong)',
-                color: 'var(--ink-secondary)',
-              }}
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          <div ref={coverPickerRef}>
+            <div className="absolute right-4 bottom-3 flex items-center gap-1.5 opacity-85 hover:opacity-100 group-hover/cover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
+              <button
+                type="button"
+                onClick={() => {
+                  setCoverError(null);
+                  setCoverPickerOpen((v) => !v);
+                }}
+                className="px-2.5 py-1 rounded-md text-[12px] backdrop-blur-sm transition-colors whitespace-nowrap"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  border: '1px solid var(--hairline-strong)',
+                  color: 'var(--ink-strong)',
+                }}
+              >
+                Change cover
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onSetCover(null);
+                  setCoverError(null);
+                  setCoverPickerOpen(false);
+                }}
+                aria-label="Remove cover"
+                className="p-1 rounded-md backdrop-blur-sm transition-colors"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  border: '1px solid var(--hairline-strong)',
+                  color: 'var(--ink-secondary)',
+                }}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
 
-          {coverPickerOpen && (
-            <div
-              ref={coverPickerRef}
-              className="absolute right-4 bottom-11 z-30 w-[252px] rounded-lg popover-surface p-3 animate-popover"
-            >
+            {coverPickerOpen && (
+              <div
+                className="absolute right-4 bottom-11 z-30 w-[252px] rounded-lg popover-surface p-3 animate-popover"
+              >
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
                   Covers
@@ -412,8 +412,9 @@ export function PageView({
                   </p>
                 )}
               </div>
-            </div>
-          )}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -427,7 +428,7 @@ export function PageView({
       >
         <div className="group/header">
           {/* Hover controls above title */}
-          <div className="flex items-center gap-1.5 mb-2 min-h-[24px] opacity-65 hover:opacity-100 group-hover/header:opacity-100 transition-opacity duration-150">
+          <div className="flex items-center gap-1.5 mb-2 min-h-[24px] opacity-80 hover:opacity-100 group-hover/header:opacity-100 transition-opacity duration-150">
             <div className="relative" ref={iconPickerRef}>
               <button
                 type="button"

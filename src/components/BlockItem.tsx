@@ -720,35 +720,37 @@ export function BlockItem(props: BlockItemProps) {
                           )}
                       </div>
 
-                      <SlideCommit
-                        label="Slide"
-                        doneLabel="Done"
-                        completed={Boolean(block.checked)}
-                        persistDone
-                        onConfirm={() => {
-                          if (!block.checked) onToggleCheck(block.id);
-                        }}
-                        onUndo={() => {
-                          if (block.checked) onToggleCheck(block.id);
-                        }}
-                        trackColor="var(--surface-subtle)"
-                        handleColor="var(--accent)"
-                        handleIconColor="#FFFFFF"
-                        labelColor="var(--ink-muted)"
-                        successColor="#22c55e"
-                        dangerColor="#e5484d"
-                        width={104}
-                        height={24}
-                        radius={12}
-                        speed={58}
-                        returnBounce={0.32}
-                        landingDip={0.03}
-                        ariaLabel={
-                          block.checked
-                            ? `Task completed: ${block.content || 'Untitled'}. Click or slide left to undo.`
-                            : `Slide to complete: ${block.content || 'Untitled'}`
-                        }
-                      />
+                      {block.content.trim().length > 0 && (
+                        <SlideCommit
+                          label="Slide"
+                          doneLabel="Done"
+                          completed={Boolean(block.checked)}
+                          persistDone
+                          onConfirm={() => {
+                            if (!block.checked) onToggleCheck(block.id);
+                          }}
+                          onUndo={() => {
+                            if (block.checked) onToggleCheck(block.id);
+                          }}
+                          trackColor="var(--surface-subtle)"
+                          handleColor="var(--accent)"
+                          handleIconColor="#FFFFFF"
+                          labelColor="var(--ink-muted)"
+                          successColor="#22c55e"
+                          dangerColor="#e5484d"
+                          width={104}
+                          height={24}
+                          radius={12}
+                          speed={58}
+                          returnBounce={0.32}
+                          landingDip={0.03}
+                          ariaLabel={
+                            block.checked
+                              ? `Task completed: ${block.content}. Click or slide left to undo.`
+                              : `Slide to complete: ${block.content}`
+                          }
+                        />
+                      )}
 
                       {timeOpen && (
                         <div
