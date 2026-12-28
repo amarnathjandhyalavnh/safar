@@ -14,6 +14,7 @@ import { RecapView } from './components/RecapView';
 import { BacklogView } from './components/BacklogView';
 import { SlashMenu, filterSlashCommands } from './components/SlashMenu';
 import { SearchModal } from './components/SearchModal';
+import { ResetModal } from './components/ResetModal';
 import { ReminderBanner } from './components/ReminderPopover';
 import { TimerBar } from './components/TimerBar';
 import { Toast } from './components/Toast';
@@ -25,6 +26,7 @@ export default function App() {
     typeof window !== 'undefined' ? window.innerWidth >= 768 : true
   );
   const [searchOpen, setSearchOpen] = useState(false);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
   const [activeView, setActiveView] = useState<'page' | 'recap' | 'backlog'>('page');
 
   const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
@@ -260,7 +262,7 @@ export default function App() {
           onUndo={ws.undo}
           onExportJson={ws.exportWorkspaceJson}
           onImportJson={ws.importWorkspaceJson}
-          onStartFresh={ws.startFreshWorkspace}
+          onOpenReset={() => setResetModalOpen(true)}
           onRestoreSample={ws.restoreSampleWorkspace}
         />
 
@@ -321,6 +323,7 @@ export default function App() {
                   onDropBlock={handleDropBlock}
                   onUpdatePageTitle={(title) => ws.updatePage(ws.todayPage!.id, { title })}
                   onSetCover={(cover) => ws.setPageCover(ws.todayPage!.id, cover)}
+                  onSetCoverImage={(img) => ws.setPageCoverImage(ws.todayPage!.id, img)}
                   onSetIcon={(icon) => ws.setPageIcon(ws.todayPage!.id, icon)}
                   onUpdateContent={(id, content) => ws.updateBlock(id, { content })}
                   onUpdateSchedule={ws.updateBlockSchedule}
@@ -374,6 +377,7 @@ export default function App() {
                   onDropBlock={handleDropBlock}
                   onUpdatePageTitle={(title) => ws.updatePage(ws.tomorrowPage!.id, { title })}
                   onSetCover={(cover) => ws.setPageCover(ws.tomorrowPage!.id, cover)}
+                  onSetCoverImage={(img) => ws.setPageCoverImage(ws.tomorrowPage!.id, img)}
                   onSetIcon={(icon) => ws.setPageIcon(ws.tomorrowPage!.id, icon)}
                   onUpdateContent={(id, content) => ws.updateBlock(id, { content })}
                   onUpdateSchedule={ws.updateBlockSchedule}
@@ -429,6 +433,7 @@ export default function App() {
                   onDropBlock={handleDropBlock}
                   onUpdatePageTitle={(title) => ws.updatePage(ws.activePage!.id, { title })}
                   onSetCover={(cover) => ws.setPageCover(ws.activePage!.id, cover)}
+                  onSetCoverImage={(img) => ws.setPageCoverImage(ws.activePage!.id, img)}
                   onSetIcon={(icon) => ws.setPageIcon(ws.activePage!.id, icon)}
                   onUpdateContent={(id, content) => ws.updateBlock(id, { content })}
                   onUpdateSchedule={ws.updateBlockSchedule}
@@ -495,6 +500,19 @@ export default function App() {
             ws.jumpToBlock(pageId, blockId);
           }
         }}
+      />
+
+      <ResetModal
+        open={resetModalOpen}
+        todayTaskCount={
+          ws.todayPage
+            ? ws.blocks.filter((b) => b.pageId === ws.todayPage!.id).length
+            : 0
+        }
+        totalTaskCount={ws.blocks.filter((b) => b.type === 'todo').length}
+        onClose={() => setResetModalOpen(false)}
+        onClearToday={ws.clearTodayTasks}
+        onResetAll={ws.startFreshWorkspace}
       />
 
       <ReminderBanner

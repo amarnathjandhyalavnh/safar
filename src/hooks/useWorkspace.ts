@@ -27,6 +27,7 @@ import {
   getTodayKey,
   parseTimeToMinutes,
 } from '../utils/dates';
+import { fetchApiJson } from '../utils/api';
 import {
   getClientFallbackQuote,
   getClientFallbackReminder,
@@ -75,17 +76,6 @@ function playGentleChime() {
     osc.stop(ctx.currentTime + 0.75);
   } catch {
     // Audio playback may be blocked until user interaction
-  }
-}
-
-async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | null> {
-  try {
-    const text = await res.text();
-    if (!text) return null;
-    const parsed = JSON.parse(text);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return null;
   }
 }
 
@@ -156,6 +146,7 @@ export function useWorkspace() {
 
   const toastTimerRef = useRef<number | null>(null);
   const quoteRequestedForDateRef = useRef<string | null>(null);
+  const quotaWarnedRef = useRef(false);
 
   // Sync Morning (light) / Night (dark) theme onto <html>
   useEffect(() => {
@@ -217,7 +208,7 @@ export function useWorkspace() {
   // Persist to localStorage
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      saveWorkspace({
+      const result = saveWorkspace({
         version: STORAGE_VERSION,
         pages,
         blocks,
@@ -229,9 +220,29 @@ export function useWorkspace() {
         reminderInterval,
         dailyHistory,
       });
+      if (!result.ok && result.quotaExceeded && !quotaWarnedRef.current) {
+        quotaWarnedRef.current = true;
+        showToast(
+          'Storage is full — remove a custom cover photo or export a backup',
+          false
+        );
+      } else if (result.ok) {
+        quotaWarnedRef.current = false;
+      }
     }, 120);
     return () => window.clearTimeout(timer);
-  }, [pages, blocks, activePageId, splitTomorrow, todayKey, theme, dailyQuote, reminderInterval, dailyHistory]);
+  }, [
+    pages,
+    blocks,
+    activePageId,
+    splitTomorrow,
+    todayKey,
+    theme,
+    dailyQuote,
+    reminderInterval,
+    dailyHistory,
+    showToast,
+  ]);
 
   const tomorrowKey = useMemo(() => addDays(todayKey, 1), [todayKey]);
 
@@ -326,36 +337,17 @@ export function useWorkspace() {
       if (!force && quoteRequestedForDateRef.current === todayKey) return;
       quoteRequestedForDateRef.current = todayKey;
 
-      const isStaticHost =
-        typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io');
-      if (isStaticHost) {
-        setDailyQuote(
-          getClientFallbackQuote(
-            pendingTasks,
-            todayKey,
-            dailyQuoteRef.current?.quote || ''
-          )
-        );
-        setQuoteLoading(false);
-        return;
-      }
-
       setQuoteLoading(true);
       setQuoteError(null);
       try {
-        const res = await fetch('/api/quote', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            tasks: pendingTasks,
-            timeOfDay: getTimeOfDay(),
-            dateKey: todayKey,
-            previousQuote: dailyQuoteRef.current?.quote || '',
-            force,
-          }),
+        const { ok, data } = await fetchApiJson('/api/quote', {
+          tasks: pendingTasks,
+          timeOfDay: getTimeOfDay(),
+          dateKey: todayKey,
+          previousQuote: dailyQuoteRef.current?.quote || '',
+          force,
         });
-        const data = await parseJsonSafe(res);
-        if (!res.ok || !data || typeof data.quote !== 'string') {
+        if (!ok || !data || typeof data.quote !== 'string') {
           setDailyQuote(
             getClientFallbackQuote(
               pendingTasks,
@@ -429,71 +421,32 @@ export function useWorkspace() {
         return s !== null && s > nowMins;
       });
 
-      const isStaticHost =
-        typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io');
-      const activeLabelStatic = currentBlock
+      const activeLabel = currentBlock
         ? `${formatTimeRange(currentBlock.startTime, currentBlock.endTime)} — ${currentBlock.content}`
         : '';
-      const nextLabelStatic = upcomingBlock
+      const nextLabel = upcomingBlock
         ? `${formatTimeRange(upcomingBlock.startTime, upcomingBlock.endTime)} — ${upcomingBlock.content}`
         : '';
-      const taskLabelsStatic = pending.map((b) =>
+      const taskLabels = pending.map((b) =>
         b.startTime
           ? `${formatTimeRange(b.startTime, b.endTime)} — ${b.content.trim()}`
           : b.content.trim()
       );
-      if (isStaticHost) {
-        setReminder(
-          getClientFallbackReminder(
-            taskLabelsStatic,
-            completedCount,
-            todayTodos.length,
-            activeLabelStatic,
-            nextLabelStatic
-          )
-        );
-        setReminderVisible(true);
-        return;
-      }
 
       setReminderLoading(true);
       setReminderError(null);
       if (showAsBanner) setReminderVisible(true);
 
       try {
-        const res = await fetch('/api/reminder', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            tasks: pending.map((b) =>
-              b.startTime
-                ? `${formatTimeRange(b.startTime, b.endTime)} — ${b.content.trim()}`
-                : b.content.trim()
-            ),
-            completedCount,
-            totalCount: todayTodos.length,
-            currentTime: formatCurrentClockTime(),
-            activeBlock: currentBlock
-              ? `${formatTimeRange(currentBlock.startTime, currentBlock.endTime)} — ${currentBlock.content}`
-              : '',
-            nextBlock: upcomingBlock
-              ? `${formatTimeRange(upcomingBlock.startTime, upcomingBlock.endTime)} — ${upcomingBlock.content}`
-              : '',
-          }),
+        const { ok, data } = await fetchApiJson('/api/reminder', {
+          tasks: taskLabels,
+          completedCount,
+          totalCount: todayTodos.length,
+          currentTime: formatCurrentClockTime(),
+          activeBlock: activeLabel,
+          nextBlock: nextLabel,
         });
-        const data = await parseJsonSafe(res);
-        const activeLabel = currentBlock
-          ? `${formatTimeRange(currentBlock.startTime, currentBlock.endTime)} — ${currentBlock.content}`
-          : '';
-        const nextLabel = upcomingBlock
-          ? `${formatTimeRange(upcomingBlock.startTime, upcomingBlock.endTime)} — ${upcomingBlock.content}`
-          : '';
-        const taskLabels = pending.map((b) =>
-          b.startTime
-            ? `${formatTimeRange(b.startTime, b.endTime)} — ${b.content.trim()}`
-            : b.content.trim()
-        );
-        if (!res.ok || !data || typeof data.headline !== 'string' || typeof data.message !== 'string') {
+        if (!ok || !data || typeof data.headline !== 'string' || typeof data.message !== 'string') {
           const fallbackMsg = getClientFallbackReminder(
             taskLabels,
             completedCount,
@@ -524,17 +477,6 @@ export function useWorkspace() {
           }
         }
       } catch {
-        const activeLabel = currentBlock
-          ? `${formatTimeRange(currentBlock.startTime, currentBlock.endTime)} — ${currentBlock.content}`
-          : '';
-        const nextLabel = upcomingBlock
-          ? `${formatTimeRange(upcomingBlock.startTime, upcomingBlock.endTime)} — ${upcomingBlock.content}`
-          : '';
-        const taskLabels = pending.map((b) =>
-          b.startTime
-            ? `${formatTimeRange(b.startTime, b.endTime)} — ${b.content.trim()}`
-            : b.content.trim()
-        );
         setReminder(
           getClientFallbackReminder(
             taskLabels,
@@ -827,7 +769,7 @@ export function useWorkspace() {
   const updatePage = useCallback(
     (
       pageId: string,
-      patch: Partial<Pick<Page, 'title' | 'icon' | 'cover' | 'isExpanded'>>
+      patch: Partial<Pick<Page, 'title' | 'icon' | 'cover' | 'coverImage' | 'isExpanded'>>
     ) => {
       setPages((prev) =>
         prev.map((p) =>
@@ -1245,9 +1187,38 @@ export function useWorkspace() {
     showToast('Sample workspace loaded', true);
   }, [pushUndo, showToast]);
 
+  const clearTodayTasks = useCallback(() => {
+    const target = pagesRef.current.find((p) => p.kind === 'daily' && p.dateKey === todayKey);
+    if (!target) return;
+    const removedIds = new Set(
+      blocksRef.current.filter((b) => b.pageId === target.id).map((b) => b.id)
+    );
+    if (removedIds.size === 0) {
+      showToast("Today's list is already empty", false);
+      return;
+    }
+    pushUndo("clear today's tasks");
+    setBlocks((prev) => prev.filter((b) => b.pageId !== target.id));
+    setDailyHistory((prev) => ({
+      ...prev,
+      [todayKey]: { planned: 0, completed: 0 },
+    }));
+    if (activeTimer && removedIds.has(activeTimer.blockId)) {
+      setActiveTimer(null);
+    }
+    showToast("Cleared today's tasks", true);
+  }, [todayKey, pushUndo, showToast, activeTimer]);
+
   const setPageCover = useCallback(
     (pageId: string, cover: CoverPreset | null) => {
-      updatePage(pageId, { cover });
+      updatePage(pageId, { cover, coverImage: null });
+    },
+    [updatePage]
+  );
+
+  const setPageCoverImage = useCallback(
+    (pageId: string, coverImage: string | null) => {
+      updatePage(pageId, { cover: null, coverImage });
     },
     [updatePage]
   );
@@ -1309,6 +1280,7 @@ export function useWorkspace() {
     createCustomPage,
     updatePage,
     setPageCover,
+    setPageCoverImage,
     setPageIcon,
     deleteCustomPage,
     updateBlock,
@@ -1333,6 +1305,7 @@ export function useWorkspace() {
     focusBlock,
     exportWorkspaceJson,
     importWorkspaceJson,
+    clearTodayTasks,
     startFreshWorkspace,
     restoreSampleWorkspace,
   };

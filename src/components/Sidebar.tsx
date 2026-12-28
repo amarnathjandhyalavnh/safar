@@ -265,7 +265,7 @@ export function Sidebar({
           style={{ color: 'var(--ink-strong)' }}
         >
           <ElectricLogo
-            src={`${import.meta.env.BASE_URL}assets/aistudio/Neon_Purple_S_Emblem_4f925e3d.png`}
+            src={`${import.meta.env.BASE_URL}assets/aistudio/safar-logo-192.webp`}
             alt="Safar S Emblem"
             color="#ecc7ff"
             glowColor="#7c3aed"

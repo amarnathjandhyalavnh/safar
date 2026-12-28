@@ -41,7 +41,7 @@ interface TopBarProps {
   onUndo: () => void;
   onExportJson: () => void;
   onImportJson: (file: File) => void;
-  onStartFresh: () => void;
+  onOpenReset: () => void;
   onRestoreSample: () => void;
 }
 
@@ -67,7 +67,7 @@ export function TopBar({
   onUndo,
   onExportJson,
   onImportJson,
-  onStartFresh,
+  onOpenReset,
   onRestoreSample,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -256,6 +256,17 @@ export function TopBar({
 
         <button
           type="button"
+          onClick={onOpenReset}
+          aria-label="Reset tasks or workspace"
+          title="Reset tasks or workspace"
+          className="w-7 h-7 rounded-md flex items-center justify-center transition-colors shrink-0 hover:bg-black/5 dark:hover:bg-white/10"
+          style={{ color: 'var(--ink-secondary)' }}
+        >
+          <RotateCcw className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
           onClick={onOpenSearch}
           aria-label="Search workspace"
           title="Search (⌘K)"
@@ -338,7 +349,7 @@ export function TopBar({
               <button
                 type="button"
                 onClick={() => {
-                  onStartFresh();
+                  onOpenReset();
                   setMenuOpen(false);
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-1.5 transition-colors hover:bg-black/5 dark:hover:bg-white/10"

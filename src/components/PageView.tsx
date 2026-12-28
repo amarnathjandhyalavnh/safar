@@ -6,6 +6,7 @@ import {
   Image as ImageIcon,
   Plus,
   Smile,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -26,6 +27,7 @@ import {
   formatDailyTitle,
   isPastDate,
 } from '../utils/dates';
+import { compressCoverImage } from '../utils/coverImage';
 import { computePageStats, getChildren } from '../utils/tree';
 import {
   COVER_PRESETS,
@@ -67,6 +69,7 @@ interface PageViewProps {
   ) => void;
   onUpdatePageTitle: (title: string) => void;
   onSetCover: (cover: CoverPreset | null) => void;
+  onSetCoverImage: (coverImage: string | null) => void;
   onSetIcon: (icon: PageIconName | null) => void;
   onUpdateContent: (blockId: string, content: string) => void;
   onUpdateSchedule: (
@@ -132,6 +135,7 @@ export function PageView({
   onDropBlock,
   onUpdatePageTitle,
   onSetCover,
+  onSetCoverImage,
   onSetIcon,
   onUpdateContent,
   onUpdateSchedule,
@@ -159,8 +163,30 @@ export function PageView({
   const [viewMode, setViewMode] = useState<PageViewMode>('document');
   const [coverPickerOpen, setCoverPickerOpen] = useState(false);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const [coverUploading, setCoverUploading] = useState(false);
+  const [coverError, setCoverError] = useState<string | null>(null);
   const coverPickerRef = useRef<HTMLDivElement>(null);
   const iconPickerRef = useRef<HTMLDivElement>(null);
+  const coverFileInputRef = useRef<HTMLInputElement>(null);
+
+  const hasCover = Boolean(page.cover || page.coverImage);
+
+  const handleCoverFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setCoverError(null);
+    setCoverUploading(true);
+    try {
+      const dataUrl = await compressCoverImage(file);
+      onSetCoverImage(dataUrl);
+      setCoverPickerOpen(false);
+    } catch (err) {
+      setCoverError(err instanceof Error ? err.message : 'Could not use that image.');
+    } finally {
+      setCoverUploading(false);
+    }
+  };
 
   // Reset hourly view back to document if switching onto a custom non-daily page
   useEffect(() => {
@@ -250,18 +276,49 @@ export function PageView({
       onDragOver={handleCanvasDragOver}
       onDrop={handleCanvasDrop}
     >
-      {/* Optional adaptive cover */}
-      {page.cover && (
+      {/* Hidden file input shared by both Add cover and Change cover pickers */}
+      <input
+        ref={coverFileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          void handleCoverFileChange(e);
+        }}
+      />
+
+      {/* Optional adaptive cover (preset gradient or custom photo) */}
+      {hasCover && (
         <div
-          className={`group/cover relative w-full ${
+          className={`group/cover relative w-full overflow-hidden ${
             compact ? 'h-24' : 'h-32 sm:h-40'
-          } ${getCoverClass(page.cover)}`}
+          } ${page.coverImage ? '' : getCoverClass(page.cover)}`}
           style={{ borderBottom: '1px solid var(--hairline)' }}
         >
+          {page.coverImage && (
+            <>
+              <img
+                src={page.coverImage}
+                alt=""
+                className="w-full h-full object-cover object-center select-none"
+                draggable={false}
+              />
+              <div
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background:
+                    'linear-gradient(to top, rgba(7,6,10,0.45) 0%, rgba(7,6,10,0) 55%)',
+                }}
+              />
+            </>
+          )}
           <div className="absolute right-4 bottom-3 flex items-center gap-1.5 opacity-0 group-hover/cover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
             <button
               type="button"
-              onClick={() => setCoverPickerOpen((v) => !v)}
+              onClick={() => {
+                setCoverError(null);
+                setCoverPickerOpen((v) => !v);
+              }}
               className="px-2.5 py-1 rounded-md text-[12px] backdrop-blur-sm transition-colors whitespace-nowrap"
               style={{
                 backgroundColor: 'var(--surface)',
@@ -275,6 +332,7 @@ export function PageView({
               type="button"
               onClick={() => {
                 onSetCover(null);
+                setCoverError(null);
                 setCoverPickerOpen(false);
               }}
               aria-label="Remove cover"
@@ -292,10 +350,24 @@ export function PageView({
           {coverPickerOpen && (
             <div
               ref={coverPickerRef}
-              className="absolute right-4 bottom-11 z-30 w-[240px] rounded-lg popover-surface p-3 animate-popover"
+              className="absolute right-4 bottom-11 z-30 w-[252px] rounded-lg popover-surface p-3 animate-popover"
             >
-              <div className="text-[11px] font-medium mb-2" style={{ color: 'var(--ink-secondary)' }}>
-                Covers
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
+                  Covers
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSetCover(null);
+                    setCoverError(null);
+                    setCoverPickerOpen(false);
+                  }}
+                  className="text-[11px] hover:underline"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  Remove
+                </button>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 {COVER_PRESETS.map((preset) => (
@@ -304,12 +376,13 @@ export function PageView({
                     type="button"
                     onClick={() => {
                       onSetCover(preset.id);
+                      setCoverError(null);
                       setCoverPickerOpen(false);
                     }}
                     className={`h-11 rounded-md ${preset.className} transition-transform hover:scale-[1.03]`}
                     style={{
                       border:
-                        page.cover === preset.id
+                        !page.coverImage && page.cover === preset.id
                           ? '2px solid var(--accent)'
                           : '1px solid var(--hairline-strong)',
                     }}
@@ -317,6 +390,27 @@ export function PageView({
                     aria-label={`${preset.label} cover`}
                   />
                 ))}
+              </div>
+              <div className="mt-2.5 pt-2.5" style={{ borderTop: '1px solid var(--hairline)' }}>
+                <button
+                  type="button"
+                  disabled={coverUploading}
+                  onClick={() => coverFileInputRef.current?.click()}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-60"
+                  style={{
+                    backgroundColor: 'var(--surface-subtle)',
+                    border: '1px solid var(--hairline-strong)',
+                    color: 'var(--ink-strong)',
+                  }}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{coverUploading ? 'Preparing photo…' : 'Upload photo'}</span>
+                </button>
+                {coverError && (
+                  <p className="mt-1.5 text-[11px]" style={{ color: 'var(--rose-ink)' }}>
+                    {coverError}
+                  </p>
+                )}
               </div>
             </div>
           )}
@@ -392,11 +486,14 @@ export function PageView({
               )}
             </div>
 
-            {!page.cover && (
+            {!hasCover && (
               <div className="relative" ref={coverPickerRef}>
                 <button
                   type="button"
-                  onClick={() => setCoverPickerOpen((v) => !v)}
+                  onClick={() => {
+                    setCoverError(null);
+                    setCoverPickerOpen((v) => !v);
+                  }}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[12px] transition-colors whitespace-nowrap hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: 'var(--ink-muted)' }}
                 >
@@ -405,7 +502,7 @@ export function PageView({
                 </button>
 
                 {coverPickerOpen && (
-                  <div className="absolute left-0 top-7 z-30 w-[240px] rounded-lg popover-surface p-3 animate-popover">
+                  <div className="absolute left-0 top-7 z-30 w-[252px] rounded-lg popover-surface p-3 animate-popover">
                     <div className="text-[11px] font-medium mb-2" style={{ color: 'var(--ink-secondary)' }}>
                       Covers
                     </div>
@@ -416,6 +513,7 @@ export function PageView({
                           type="button"
                           onClick={() => {
                             onSetCover(preset.id);
+                            setCoverError(null);
                             setCoverPickerOpen(false);
                           }}
                           className={`h-11 rounded-md ${preset.className} transition-transform hover:scale-[1.03]`}
@@ -424,6 +522,27 @@ export function PageView({
                           aria-label={`${preset.label} cover`}
                         />
                       ))}
+                    </div>
+                    <div className="mt-2.5 pt-2.5" style={{ borderTop: '1px solid var(--hairline)' }}>
+                      <button
+                        type="button"
+                        disabled={coverUploading}
+                        onClick={() => coverFileInputRef.current?.click()}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-60"
+                        style={{
+                          backgroundColor: 'var(--surface-subtle)',
+                          border: '1px solid var(--hairline-strong)',
+                          color: 'var(--ink-strong)',
+                        }}
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{coverUploading ? 'Preparing photo…' : 'Upload photo'}</span>
+                      </button>
+                      {coverError && (
+                        <p className="mt-1.5 text-[11px]" style={{ color: 'var(--rose-ink)' }}>
+                          {coverError}
+                        </p>
+                      )}
                     </div>
                   </div>
                 )}

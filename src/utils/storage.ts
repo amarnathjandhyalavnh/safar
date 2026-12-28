@@ -1,4 +1,5 @@
 import { Block, DailyStatEntry, Page, WorkspaceSnapshot } from '../types';
+import { isValidCoverDataUrl } from './coverImage';
 import { addDays, getTodayKey } from './dates';
 import { createDailyPage, runAutoRollover } from './tree';
 
@@ -43,8 +44,31 @@ function sanitizeDailyHistory(raw: unknown): Record<string, DailyStatEntry> {
 
 export const STORAGE_KEY = 'safar.workspace.v1';
 const LEGACY_STORAGE_KEY = 'daystack.workspace.v1';
+const CORRUPT_BACKUP_KEY = 'safar.workspace.corrupt_backup';
+const MIGRATION_BACKUP_KEY = 'safar.workspace.pre_v2_backup';
 export const STORAGE_VERSION = 2;
 export const BACKLOG_PAGE_ID = 'page_backlog';
+
+export interface SaveWorkspaceResult {
+  ok: boolean;
+  quotaExceeded?: boolean;
+}
+
+function createBacklogPage(): Page {
+  const now = Date.now();
+  return {
+    id: BACKLOG_PAGE_ID,
+    title: 'Someday Backlog',
+    kind: 'custom',
+    icon: 'inbox',
+    cover: null,
+    coverImage: null,
+    parentId: null,
+    isExpanded: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
 
 export function createSeedWorkspace(): WorkspaceSnapshot {
   const todayKey = getTodayKey();
@@ -596,6 +620,7 @@ function sanitizeWorkspaceEntities(
       dateKey: kind === 'daily' ? p.dateKey : undefined,
       icon: typeof p.icon === 'string' ? p.icon : null,
       cover: typeof p.cover === 'string' ? p.cover : null,
+      coverImage: isValidCoverDataUrl(p.coverImage) ? p.coverImage : null,
       parentId: typeof p.parentId === 'string' ? p.parentId : null,
       isExpanded: p.isExpanded !== false,
       createdAt: Number.isFinite(p.createdAt) ? (p.createdAt as number) : Date.now(),
@@ -713,9 +738,20 @@ export function loadWorkspace(): {
   autoMovedCount: number;
 } {
   const todayKey = getTodayKey();
+  let raw: string | null = null;
+  let fromLegacyKey = false;
   try {
-    const raw =
-      localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
+    const primaryRaw = localStorage.getItem(STORAGE_KEY);
+    if (primaryRaw) {
+      raw = primaryRaw;
+    } else {
+      const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (legacyRaw) {
+        raw = legacyRaw;
+        fromLegacyKey = true;
+      }
+    }
+
     if (!raw) {
       const seed = createSeedWorkspace();
       saveWorkspace(seed);
@@ -724,9 +760,26 @@ export function loadWorkspace(): {
 
     const parsed = JSON.parse(raw) as Partial<WorkspaceSnapshot>;
     if (!Array.isArray(parsed.pages) || !Array.isArray(parsed.blocks)) {
+      try {
+        localStorage.setItem(CORRUPT_BACKUP_KEY, raw);
+      } catch {
+        // Ignore backup write failures
+      }
       const seed = createSeedWorkspace();
       saveWorkspace(seed);
       return { snapshot: seed, autoMovedCount: 0 };
+    }
+
+    const needsMigrationBackup =
+      fromLegacyKey ||
+      (typeof parsed.version === 'number' && parsed.version < STORAGE_VERSION) ||
+      typeof parsed.version !== 'number';
+    if (needsMigrationBackup) {
+      try {
+        localStorage.setItem(MIGRATION_BACKUP_KEY, raw);
+      } catch {
+        // Ignore backup write failures
+      }
     }
 
     const sanitized = sanitizeWorkspaceEntities(parsed.pages, parsed.blocks);
@@ -734,6 +787,11 @@ export function loadWorkspace(): {
     let blocks = sanitized.blocks;
 
     if (pages.length === 0) {
+      try {
+        localStorage.setItem(CORRUPT_BACKUP_KEY, raw);
+      } catch {
+        // Ignore backup write failures
+      }
       const seed = createSeedWorkspace();
       saveWorkspace(seed);
       return { snapshot: seed, autoMovedCount: 0 };
@@ -745,6 +803,9 @@ export function loadWorkspace(): {
     }
     if (!pages.some((p) => p.kind === 'daily' && p.dateKey === tomorrowKey)) {
       pages = [...pages, createDailyPage(tomorrowKey)];
+    }
+    if (!pages.some((p) => p.id === BACKLOG_PAGE_ID)) {
+      pages = [...pages, createBacklogPage()];
     }
 
     const rollover = runAutoRollover(pages, blocks, todayKey);
@@ -778,22 +839,33 @@ export function loadWorkspace(): {
       dailyHistory: sanitizeDailyHistory(parsed.dailyHistory),
     };
 
-    if (rollover.movedCount > 0 || parsed.lastRolloverDate !== todayKey) {
+    if (needsMigrationBackup || rollover.movedCount > 0 || parsed.lastRolloverDate !== todayKey) {
       saveWorkspace(snapshot);
     }
 
     return { snapshot, autoMovedCount: rollover.movedCount };
   } catch {
+    if (raw) {
+      try {
+        localStorage.setItem(CORRUPT_BACKUP_KEY, raw);
+      } catch {
+        // Ignore backup write failures
+      }
+    }
     const seed = createSeedWorkspace();
     return { snapshot: seed, autoMovedCount: 0 };
   }
 }
 
-export function saveWorkspace(snapshot: WorkspaceSnapshot): void {
+export function saveWorkspace(snapshot: WorkspaceSnapshot): SaveWorkspaceResult {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
-  } catch {
-    // Ignore quota / privacy mode errors gracefully
+    return { ok: true };
+  } catch (err) {
+    const quotaExceeded =
+      err instanceof DOMException &&
+      (err.name === 'QuotaExceededError' || err.code === 22 || err.code === 1014);
+    return { ok: false, quotaExceeded };
   }
 }
 
@@ -809,8 +881,12 @@ export function validateImportPayload(data: unknown): WorkspaceSnapshot | null {
   );
   if (validPages.length === 0) return null;
 
+  const withBacklog = validPages.some((p) => p.id === BACKLOG_PAGE_ID)
+    ? validPages
+    : [...validPages, createBacklogPage()];
+
   const todayKey = getTodayKey();
-  const rollover = runAutoRollover(validPages, validBlocks, todayKey);
+  const rollover = runAutoRollover(withBacklog, validBlocks, todayKey);
   const todayPage =
     rollover.pages.find((p) => p.kind === 'daily' && p.dateKey === todayKey) ||
     rollover.pages[0];

@@ -47,6 +47,7 @@ export interface Page {
   dateKey?: string; // YYYY-MM-DD for daily pages
   icon?: PageIconName | null;
   cover?: CoverPreset | null;
+  coverImage?: string | null; // Compressed data URL for user-uploaded cover photo
   parentId: string | null; // For nested custom pages
   isExpanded?: boolean;
   createdAt: number;
