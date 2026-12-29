@@ -11,6 +11,7 @@ import {
   PageIconName,
   ReminderIntervalMinutes,
   ReminderMessage,
+  StreakState,
   ThemeMode,
   ToastState,
   UndoEntry,
@@ -25,6 +26,7 @@ import {
   getDurationMinutes,
   getTimeOfDay,
   getTodayKey,
+  isPastDate,
   parseTimeToMinutes,
 } from '../utils/dates';
 import { fetchApiJson } from '../utils/api';
@@ -42,6 +44,11 @@ import {
   validateImportPayload,
 } from '../utils/storage';
 import {
+  applyStreakCompletion,
+  EMPTY_STREAK,
+} from '../utils/streak';
+import {
+  collectUnfinishedRootTodos,
   createEmptyBlock,
   createId,
   deleteBlockSubtree,
@@ -53,8 +60,17 @@ import {
   moveUnfinishedTodosBetweenPages,
   outdentBlock,
   reorderSiblingByDelta,
-  runAutoRollover,
+  setBlockPriority,
 } from '../utils/tree';
+
+export interface EndOfDayReviewState {
+  mode: 'midnight' | 'manual';
+  fromDateKey: string;
+  targetLabel: 'Today' | 'Tomorrow';
+  targetDateKey: string;
+  taskIds: string[];
+  subtaskCounts: Record<string, number>;
+}
 
 const MAX_UNDO = 30;
 
@@ -109,6 +125,9 @@ export function useWorkspace() {
   const [dailyHistory, setDailyHistory] = useState<Record<string, DailyStatEntry>>(
     () => initialRef.current!.snapshot.dailyHistory ?? {}
   );
+  const [streak, setStreak] = useState<StreakState>(
+    () => initialRef.current!.snapshot.streak ?? { ...EMPTY_STREAK }
+  );
   const [reminder, setReminder] = useState<ReminderMessage | null>(null);
   const [reminderLoading, setReminderLoading] = useState(false);
   const [reminderError, setReminderError] = useState<string | null>(null);
@@ -136,13 +155,27 @@ export function useWorkspace() {
   );
   const [focusBlockId, setFocusBlockId] = useState<string | null>(null);
   const [highlightBlockId, setHighlightBlockId] = useState<string | null>(null);
+  const [pendingReview, setPendingReview] = useState<EndOfDayReviewState | null>(null);
+  const [priorityPromptBlockId, setPriorityPromptBlockId] = useState<string | null>(null);
+  const [streakCelebration, setStreakCelebration] = useState<{
+    id: string;
+    count: number;
+    event: 'started' | 'extended';
+  } | null>(null);
+
+  const dismissStreakCelebration = useCallback(() => {
+    setStreakCelebration(null);
+  }, []);
 
   const pagesRef = useRef(pages);
   const blocksRef = useRef(blocks);
   const dailyQuoteRef = useRef(dailyQuote);
+  const streakRef = useRef(streak);
+  const pendingPriorityIdsRef = useRef<Set<string>>(new Set());
   pagesRef.current = pages;
   blocksRef.current = blocks;
   dailyQuoteRef.current = dailyQuote;
+  streakRef.current = streak;
 
   const toastTimerRef = useRef<number | null>(null);
   const quoteRequestedForDateRef = useRef<string | null>(null);
@@ -189,6 +222,7 @@ export function useWorkspace() {
     const entry: UndoEntry = {
       pages: pagesRef.current,
       blocks: blocksRef.current,
+      streak: streakRef.current,
       label,
     };
     setUndoStack((prev) => [...prev.slice(-(MAX_UNDO - 1)), entry]);
@@ -200,6 +234,9 @@ export function useWorkspace() {
       const last = prev[prev.length - 1];
       setPages(last.pages);
       setBlocks(last.blocks);
+      if (last.streak) {
+        setStreak(last.streak);
+      }
       showToast(`Undid ${last.label.toLowerCase()}`, false);
       return prev.slice(0, -1);
     });
@@ -219,6 +256,7 @@ export function useWorkspace() {
         dailyQuote,
         reminderInterval,
         dailyHistory,
+        streak,
       });
       if (!result.ok && result.quotaExceeded && !quotaWarnedRef.current) {
         quotaWarnedRef.current = true;
@@ -241,6 +279,7 @@ export function useWorkspace() {
     dailyQuote,
     reminderInterval,
     dailyHistory,
+    streak,
     showToast,
   ]);
 
@@ -290,6 +329,13 @@ export function useWorkspace() {
     () => backlogItems.filter((b) => !b.checked).length,
     [backlogItems]
   );
+
+  const completedTodos = useMemo(
+    () => blocks.filter((b) => b.type === 'todo' && Boolean(b.checked)),
+    [blocks]
+  );
+
+  const completedCount = completedTodos.length;
 
   const activePage = useMemo(
     () => pages.find((p) => p.id === activePageId) || todayPage || pages[0] || null,
@@ -674,28 +720,34 @@ export function useWorkspace() {
           },
         }));
       }
-      const result = runAutoRollover(prevPages, prevBlocks, current);
-      const ensuredToday = ensureDailyPage(result.pages, current);
+      const pastDailyPageIds = prevPages
+        .filter((p) => p.kind === 'daily' && p.dateKey && p.dateKey < current)
+        .sort((a, b) => (a.dateKey || '').localeCompare(b.dateKey || ''))
+        .map((p) => p.id);
+      const unfinishedEntries = collectUnfinishedRootTodos(prevBlocks, pastDailyPageIds);
+
+      const ensuredToday = ensureDailyPage(prevPages, current);
       const tmrwKey = addDays(current, 1);
       const ensuredTomorrow = ensureDailyPage(ensuredToday.pages, tmrwKey);
 
       setTodayKey(current);
       setPages(ensuredTomorrow.pages);
-      setBlocks(result.blocks);
       setActivePageId(ensuredToday.page.id);
       quoteRequestedForDateRef.current = null;
 
-      if (result.movedCount > 0) {
-        setUndoStack((prev) => [
-          ...prev.slice(-(MAX_UNDO - 1)),
-          { pages: prevPages, blocks: prevBlocks, label: 'auto rollover' },
-        ]);
-        showToast(
-          `New day · Moved ${result.movedCount} unfinished task${
-            result.movedCount === 1 ? '' : 's'
-          } into Today`,
-          true
-        );
+      if (unfinishedEntries.length > 0) {
+        const subtaskCounts: Record<string, number> = {};
+        for (const entry of unfinishedEntries) {
+          subtaskCounts[entry.block.id] = entry.subtaskCount;
+        }
+        setPendingReview({
+          mode: 'midnight',
+          fromDateKey: todayKey,
+          targetLabel: 'Today',
+          targetDateKey: current,
+          taskIds: unfinishedEntries.map((e) => e.block.id),
+          subtaskCounts,
+        });
       } else {
         showToast('New day started · Generating today’s quote', false);
       }
@@ -814,20 +866,64 @@ export function useWorkspace() {
     [activePageId, pushUndo, showToast, todayKey]
   );
 
+  const isPastDailyPageId = useCallback(
+    (pageId: string): boolean => {
+      const target = pagesRef.current.find((p) => p.id === pageId);
+      return Boolean(
+        target &&
+          target.kind === 'daily' &&
+          target.dateKey &&
+          isPastDate(target.dateKey, todayKey)
+      );
+    },
+    [todayKey]
+  );
+
+  const isBlockOnPastDailyPage = useCallback(
+    (blockId: string): boolean => {
+      const target = blocksRef.current.find((b) => b.id === blockId);
+      return Boolean(target && isPastDailyPageId(target.pageId));
+    },
+    [isPastDailyPageId]
+  );
+
   // Block operations
-  const updateBlock = useCallback((blockId: string, patch: Partial<Block>) => {
-    setBlocks((prev) =>
-      prev.map((b) => (b.id === blockId ? { ...b, ...patch } : b))
-    );
-  }, []);
+  const updateBlock = useCallback(
+    (blockId: string, patch: Partial<Block>) => {
+      if (isBlockOnPastDailyPage(blockId)) {
+        showToast('Past days are locked — edit tasks on Today or an upcoming day.', false);
+        return;
+      }
+      const existing = blocksRef.current.find((b) => b.id === blockId);
+      if (
+        existing &&
+        existing.type === 'todo' &&
+        !existing.checked &&
+        existing.pageId !== BACKLOG_PAGE_ID &&
+        existing.content.trim() === '' &&
+        typeof patch.content === 'string' &&
+        patch.content.trim().length > 0
+      ) {
+        pendingPriorityIdsRef.current.add(blockId);
+      }
+      setBlocks((prev) =>
+        prev.map((b) => (b.id === blockId ? { ...b, ...patch } : b))
+      );
+    },
+    [isBlockOnPastDailyPage, showToast]
+  );
 
   const updateBlockSchedule = useCallback(
     (blockId: string, startTime: string | null, endTime: string | null) => {
+      if (isBlockOnPastDailyPage(blockId)) {
+        showToast('Past days are locked — schedule tasks on Today or an upcoming day.', false);
+        return;
+      }
       setBlocks((prev) =>
         prev.map((b) => (b.id === blockId ? { ...b, startTime, endTime } : b))
       );
     },
-    []
+    [isBlockOnPastDailyPage, showToast]
   );
 
   const addScheduledTask = useCallback(
@@ -837,17 +933,130 @@ export function useWorkspace() {
         startTime,
         endTime,
       };
+      if (isPastDailyPageId(pageId)) {
+        showToast('Past days are locked — schedule tasks on Today or an upcoming day.', false);
+        return created;
+      }
       setBlocks((prev) => insertBlockAfter(prev, pageId, null, created, null));
+      if (content.trim().length > 0) {
+        setPriorityPromptBlockId(created.id);
+      }
       return created;
     },
-    []
+    [isPastDailyPageId, showToast]
   );
 
-  const toggleTodoChecked = useCallback((blockId: string) => {
-    setBlocks((prev) =>
-      prev.map((b) => (b.id === blockId ? { ...b, checked: !b.checked } : b))
-    );
-  }, []);
+  const notifyTaskCreated = useCallback(
+    (blockId: string): boolean => {
+      if (!pendingPriorityIdsRef.current.has(blockId)) return false;
+      const target = blocksRef.current.find((b) => b.id === blockId);
+      if (!target || target.type !== 'todo' || target.checked) {
+        pendingPriorityIdsRef.current.delete(blockId);
+        return false;
+      }
+      if (isPastDailyPageId(target.pageId)) {
+        pendingPriorityIdsRef.current.delete(blockId);
+        return false;
+      }
+      if (!target.content.trim()) return false;
+      pendingPriorityIdsRef.current.delete(blockId);
+      setPriorityPromptBlockId(blockId);
+      return true;
+    },
+    [isPastDailyPageId]
+  );
+
+  const answerPriorityPrompt = useCallback(
+    (isPriority: boolean) => {
+      const targetId = priorityPromptBlockId;
+      setPriorityPromptBlockId(null);
+      if (!targetId) return;
+      pendingPriorityIdsRef.current.delete(targetId);
+      if (!isPriority) return;
+      const target = blocksRef.current.find((b) => b.id === targetId);
+      if (!target || isPastDailyPageId(target.pageId)) return;
+      pushUndo('set priority task');
+      setBlocks((prev) => setBlockPriority(prev, targetId, true));
+      setHighlightBlockId(targetId);
+      const label = target.content.trim();
+      const short = label.length > 32 ? `${label.slice(0, 32)}…` : label || 'Task';
+      showToast(`"${short}" pinned to top as Priority`, true);
+    },
+    [priorityPromptBlockId, isPastDailyPageId, pushUndo, showToast]
+  );
+
+  const toggleBlockPriority = useCallback(
+    (blockId: string) => {
+      const target = blocksRef.current.find((b) => b.id === blockId);
+      if (!target || target.type !== 'todo') return;
+      if (isPastDailyPageId(target.pageId)) {
+        showToast('Past days are locked — cannot change priority on past tasks.', false);
+        return;
+      }
+      const nextPriority = !target.isPriority;
+      pushUndo(nextPriority ? 'set priority task' : 'remove priority');
+      setBlocks((prev) => setBlockPriority(prev, blockId, nextPriority));
+      if (nextPriority) {
+        setHighlightBlockId(blockId);
+      }
+      const label = target.content.trim();
+      const short = label.length > 32 ? `${label.slice(0, 32)}…` : label || 'Task';
+      showToast(
+        nextPriority ? `"${short}" pinned to top as Priority` : `Removed priority from "${short}"`,
+        true
+      );
+    },
+    [isPastDailyPageId, pushUndo, showToast]
+  );
+
+  const toggleTodoChecked = useCallback(
+    (blockId: string) => {
+      const target = blocksRef.current.find((b) => b.id === blockId);
+      if (!target || target.type !== 'todo') return;
+      if (isPastDailyPageId(target.pageId)) {
+        showToast('Past days are locked — past history cannot be modified.', false);
+        return;
+      }
+      const completing = !target.checked;
+      pushUndo(completing ? 'complete task' : 'restore task');
+      const now = Date.now();
+      setBlocks((prev) =>
+        prev.map((b) =>
+          b.id === blockId
+            ? {
+                ...b,
+                checked: completing,
+                completedAt: completing ? now : null,
+                completedDateKey: completing ? todayKey : null,
+              }
+            : b
+        )
+      );
+      const label = target.content.trim();
+      const short = label.length > 36 ? `${label.slice(0, 36)}…` : label || 'Task';
+      if (completing) {
+        const result = applyStreakCompletion(streakRef.current, now, todayKey);
+        setStreak(result.streak);
+        if (result.event === 'started' || result.event === 'extended') {
+          setStreakCelebration({
+            id: createId('streak'),
+            count: result.streak.count,
+            event: result.event,
+          });
+        }
+        const streakSuffix =
+          result.event === 'started'
+            ? ` · Day 1 streak started!`
+            : result.event === 'extended'
+            ? ` · Day ${result.streak.count} streak!`
+            : '';
+        showToast(`Completed "${short}"${streakSuffix}`, true);
+      } else {
+        showToast(`Restored "${short}"`, true);
+      }
+    },
+    [isPastDailyPageId, pushUndo, showToast, todayKey]
+  );
 
   const toggleCollapse = useCallback((blockId: string) => {
     setBlocks((prev) =>
@@ -857,6 +1066,10 @@ export function useWorkspace() {
 
   const convertBlockType = useCallback(
     (blockId: string, nextType: BlockType, nextContent?: string) => {
+      if (isBlockOnPastDailyPage(blockId)) {
+        showToast('Past days are locked — plan tasks on Today or an upcoming day.', false);
+        return;
+      }
       setBlocks((prev) =>
         prev.map((b) => {
           if (b.id !== blockId) return b;
@@ -870,6 +1083,9 @@ export function useWorkspace() {
                 ? ''
                 : b.content,
             checked: nextType === 'todo' ? Boolean(b.checked) : undefined,
+            completedAt: nextType === 'todo' && b.checked ? b.completedAt ?? null : null,
+            completedDateKey:
+              nextType === 'todo' && b.checked ? b.completedDateKey ?? null : null,
             collapsed: nextType === 'toggle' ? Boolean(b.collapsed) : undefined,
             calloutTone:
               nextType === 'callout' ? b.calloutTone || 'neutral' : undefined,
@@ -880,14 +1096,21 @@ export function useWorkspace() {
         setFocusBlockId(blockId);
       }
     },
-    []
+    [isBlockOnPastDailyPage, showToast]
   );
 
-  const setCalloutTone = useCallback((blockId: string, tone: CalloutTone) => {
-    setBlocks((prev) =>
-      prev.map((b) => (b.id === blockId ? { ...b, calloutTone: tone } : b))
-    );
-  }, []);
+  const setCalloutTone = useCallback(
+    (blockId: string, tone: CalloutTone) => {
+      if (isBlockOnPastDailyPage(blockId)) {
+        showToast('Past days are locked — past notes are read-only.', false);
+        return;
+      }
+      setBlocks((prev) =>
+        prev.map((b) => (b.id === blockId ? { ...b, calloutTone: tone } : b))
+      );
+    },
+    [isBlockOnPastDailyPage, showToast]
+  );
 
   const addBlockAfter = useCallback(
     (
@@ -898,21 +1121,36 @@ export function useWorkspace() {
       explicitParentId?: string | null
     ): Block => {
       const created = createEmptyBlock(pageId, type, content);
+      if (isPastDailyPageId(pageId)) {
+        showToast('Past days are locked — add tasks on Today or an upcoming day.', false);
+        return created;
+      }
       setBlocks((prev) =>
         insertBlockAfter(prev, pageId, afterBlockId, created, explicitParentId)
       );
+      if (type === 'todo') {
+        if (content.trim().length > 0) {
+          setPriorityPromptBlockId(created.id);
+        } else {
+          pendingPriorityIdsRef.current.add(created.id);
+        }
+      }
       if (type !== 'divider') {
         setFocusBlockId(created.id);
       }
       return created;
     },
-    []
+    [isPastDailyPageId, showToast]
   );
 
   const deleteBlock = useCallback(
     (blockId: string, silent = false) => {
       const target = blocksRef.current.find((b) => b.id === blockId);
       if (!target) return;
+      if (isPastDailyPageId(target.pageId)) {
+        showToast('Past days are locked — move leftover tasks to Someday Backlog instead.', false);
+        return;
+      }
       if (!silent) pushUndo('delete block');
       setBlocks((prev) => deleteBlockSubtree(prev, blockId));
       if (activeTimer?.blockId === blockId) {
@@ -920,31 +1158,50 @@ export function useWorkspace() {
       }
       if (!silent) showToast('Block deleted', true);
     },
-    [pushUndo, showToast, activeTimer?.blockId]
+    [isPastDailyPageId, pushUndo, showToast, activeTimer?.blockId]
   );
 
-  const duplicateBlock = useCallback((blockId: string) => {
-    setBlocks((prev) => {
-      const res = duplicateBlockSubtree(prev, blockId);
-      setFocusBlockId(res.newRootId);
-      return res.blocks;
-    });
-  }, []);
+  const duplicateBlock = useCallback(
+    (blockId: string) => {
+      if (isBlockOnPastDailyPage(blockId)) {
+        showToast('Past days are locked — cannot duplicate tasks in past days.', false);
+        return;
+      }
+      setBlocks((prev) => {
+        const res = duplicateBlockSubtree(prev, blockId);
+        setFocusBlockId(res.newRootId);
+        return res.blocks;
+      });
+    },
+    [isBlockOnPastDailyPage, showToast]
+  );
 
-  const indent = useCallback((blockId: string) => {
-    setBlocks((prev) => indentBlock(prev, blockId));
-    setFocusBlockId(blockId);
-  }, []);
+  const indent = useCallback(
+    (blockId: string) => {
+      if (isBlockOnPastDailyPage(blockId)) return;
+      setBlocks((prev) => indentBlock(prev, blockId));
+      setFocusBlockId(blockId);
+    },
+    [isBlockOnPastDailyPage]
+  );
 
-  const outdent = useCallback((blockId: string) => {
-    setBlocks((prev) => outdentBlock(prev, blockId));
-    setFocusBlockId(blockId);
-  }, []);
+  const outdent = useCallback(
+    (blockId: string) => {
+      if (isBlockOnPastDailyPage(blockId)) return;
+      setBlocks((prev) => outdentBlock(prev, blockId));
+      setFocusBlockId(blockId);
+    },
+    [isBlockOnPastDailyPage]
+  );
 
-  const reorderByDelta = useCallback((blockId: string, delta: -1 | 1) => {
-    setBlocks((prev) => reorderSiblingByDelta(prev, blockId, delta));
-    setFocusBlockId(blockId);
-  }, []);
+  const reorderByDelta = useCallback(
+    (blockId: string, delta: -1 | 1) => {
+      if (isBlockOnPastDailyPage(blockId)) return;
+      setBlocks((prev) => reorderSiblingByDelta(prev, blockId, delta));
+      setFocusBlockId(blockId);
+    },
+    [isBlockOnPastDailyPage]
+  );
 
   const moveBlock = useCallback(
     (
@@ -955,6 +1212,10 @@ export function useWorkspace() {
     ) => {
       const source = blocksRef.current.find((b) => b.id === sourceId);
       if (!source) return;
+      if (isPastDailyPageId(targetPageId)) {
+        showToast('Past days are locked — move tasks to Today, Tomorrow, or an upcoming day.', false);
+        return;
+      }
       const crossPage = source.pageId !== targetPageId;
       if (crossPage) pushUndo('move task');
       setBlocks((prev) =>
@@ -972,7 +1233,7 @@ export function useWorkspace() {
         showToast(`Moved to ${destLabel}`, true);
       }
     },
-    [pushUndo, showToast, todayKey]
+    [isPastDailyPageId, pushUndo, showToast, todayKey]
   );
 
   const moveUnfinishedToTomorrow = useCallback(
@@ -1023,16 +1284,17 @@ export function useWorkspace() {
               },
             ]
       );
+      const block: Block = {
+        ...createEmptyBlock(BACKLOG_PAGE_ID, 'todo', trimmed),
+        order: 0,
+        carriedFromDate: null,
+      };
       setBlocks((prev) => {
         const existing = prev.filter((b) => b.pageId === BACKLOG_PAGE_ID);
         const maxOrder = existing.reduce((m, b) => Math.max(m, b.order), -1);
-        const block: Block = {
-          ...createEmptyBlock(BACKLOG_PAGE_ID, 'todo', trimmed),
-          order: maxOrder + 1,
-          carriedFromDate: null,
-        };
-        return [...prev, block];
+        return [...prev, { ...block, order: maxOrder + 1 }];
       });
+      setPriorityPromptBlockId(block.id);
       showToast('Added to Someday Backlog', false);
     },
     [showToast]
@@ -1086,6 +1348,73 @@ export function useWorkspace() {
     [pushUndo, showToast, todayKey]
   );
 
+  const moveUnfinishedToBacklog = useCallback(
+    (fromPageId: string) => {
+      const entries = collectUnfinishedRootTodos(blocksRef.current, [fromPageId]);
+      if (entries.length === 0) {
+        showToast('No leftover tasks to move', false);
+        return;
+      }
+      pushUndo('move leftover tasks to Someday Backlog');
+      const now = Date.now();
+      const originPage = pagesRef.current.find((p) => p.id === fromPageId);
+      const fallbackStamp =
+        originPage?.kind === 'daily' && originPage.dateKey
+          ? originPage.dateKey
+          : todayKey;
+      setPages((prev) =>
+        prev.some((p) => p.id === BACKLOG_PAGE_ID)
+          ? prev
+          : [
+              ...prev,
+              {
+                id: BACKLOG_PAGE_ID,
+                title: 'Someday Backlog',
+                kind: 'custom',
+                icon: 'inbox',
+                cover: null,
+                parentId: null,
+                isExpanded: true,
+                createdAt: now,
+                updatedAt: now,
+              },
+            ]
+      );
+      let nextBlocks = [...blocksRef.current];
+      for (const { block } of entries) {
+        const stampDate = block.carriedFromDate || fallbackStamp;
+        nextBlocks = moveBlockToTarget(
+          nextBlocks,
+          block.id,
+          BACKLOG_PAGE_ID,
+          null,
+          'end',
+          { clearCarriedFrom: false }
+        ).map((b) =>
+          b.id === block.id
+            ? {
+                ...b,
+                checked: false,
+                completedAt: null,
+                completedDateKey: null,
+                startTime: null,
+                endTime: null,
+                carriedFromDate: stampDate,
+              }
+            : b
+        );
+      }
+      setBlocks(nextBlocks);
+      showToast(
+        `Sent ${entries.length} leftover task${
+          entries.length === 1 ? '' : 's'
+        } to Someday Backlog`,
+        true
+      );
+    },
+    [pushUndo, showToast, todayKey]
+  );
+
   const moveBacklogToDay = useCallback(
     (blockId: string, target: 'today' | 'tomorrow') => {
       const targetKey = target === 'today' ? todayKey : tomorrowKey;
@@ -1101,6 +1430,192 @@ export function useWorkspace() {
     },
     [pushUndo, showToast, todayKey, tomorrowKey]
   );
+
+  const reviewTasks = useMemo(() => {
+    if (!pendingReview) return [];
+    const blockMap = new Map(blocks.map((b) => [b.id, b]));
+    return pendingReview.taskIds
+      .map((id) => blockMap.get(id))
+      .filter((b): b is Block => Boolean(b && !b.checked))
+      .map((b) => ({
+        id: b.id,
+        content: b.content,
+        timeRange: b.startTime ? formatTimeRange(b.startTime, b.endTime) : '',
+        subtaskCount: pendingReview.subtaskCounts[b.id] ?? 0,
+      }));
+  }, [pendingReview, blocks]);
+
+  const applyReviewChoices = useCallback(
+    (choices: Record<string, 'target' | 'backlog'>) => {
+      if (!pendingReview) return;
+      const liveBlockMap = new Map(blocksRef.current.map((b) => [b.id, b]));
+      const activeIds = pendingReview.taskIds.filter((id) => {
+        const b = liveBlockMap.get(id);
+        return Boolean(b && !b.checked);
+      });
+      if (activeIds.length === 0) {
+        setPendingReview(null);
+        return;
+      }
+
+      pushUndo('end-of-day task review');
+      const ensuredTarget = ensureDailyPage(pagesRef.current, pendingReview.targetDateKey);
+      let nextPages = ensuredTarget.pages;
+      const now = Date.now();
+      if (!nextPages.some((p) => p.id === BACKLOG_PAGE_ID)) {
+        nextPages = [
+          ...nextPages,
+          {
+            id: BACKLOG_PAGE_ID,
+            title: 'Someday Backlog',
+            kind: 'custom',
+            icon: 'inbox',
+            cover: null,
+            parentId: null,
+            isExpanded: true,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ];
+      }
+
+      let nextBlocks = [...blocksRef.current];
+      let targetCount = 0;
+      let backlogCount = 0;
+
+      for (const id of activeIds) {
+        const currentBlock = nextBlocks.find((b) => b.id === id);
+        if (!currentBlock) continue;
+        const destination = choices[id] ?? 'target';
+
+        if (destination === 'backlog') {
+          const originPage = nextPages.find((p) => p.id === currentBlock.pageId);
+          const stampDate =
+            currentBlock.carriedFromDate ||
+            (originPage?.kind === 'daily' && originPage.dateKey
+              ? originPage.dateKey
+              : pendingReview.fromDateKey);
+          nextBlocks = moveBlockToTarget(nextBlocks, id, BACKLOG_PAGE_ID, null, 'end', {
+            clearCarriedFrom: false,
+          }).map((b) =>
+            b.id === id
+              ? {
+                  ...b,
+                  checked: false,
+                  completedAt: null,
+                  completedDateKey: null,
+                  startTime: null,
+                  endTime: null,
+                  carriedFromDate: stampDate,
+                }
+              : b
+          );
+          backlogCount += 1;
+        } else {
+          const markDate =
+            pendingReview.mode === 'midnight'
+              ? currentBlock.carriedFromDate || pendingReview.fromDateKey
+              : null;
+          nextBlocks = moveBlockToTarget(
+            nextBlocks,
+            id,
+            ensuredTarget.page.id,
+            null,
+            'end',
+            pendingReview.mode === 'midnight'
+              ? { markCarriedFrom: markDate }
+              : { clearCarriedFrom: true }
+          );
+          targetCount += 1;
+        }
+      }
+
+      setPages(nextPages);
+      setBlocks(nextBlocks);
+      setPendingReview(null);
+
+      const parts: string[] = [];
+      if (targetCount > 0) parts.push(`${targetCount} to ${pendingReview.targetLabel}`);
+      if (backlogCount > 0) parts.push(`${backlogCount} to Someday Backlog`);
+      showToast(`Moved ${parts.join(' · ')}`, true);
+    },
+    [pendingReview, pushUndo, showToast]
+  );
+
+  const pushAllReviewToBacklog = useCallback(() => {
+    if (!pendingReview) return;
+    const allBacklog: Record<string, 'target' | 'backlog'> = {};
+    for (const id of pendingReview.taskIds) allBacklog[id] = 'backlog';
+    applyReviewChoices(allBacklog);
+  }, [pendingReview, applyReviewChoices]);
+
+  const pushAllReviewToTarget = useCallback(() => {
+    if (!pendingReview) return;
+    const allTarget: Record<string, 'target' | 'backlog'> = {};
+    for (const id of pendingReview.taskIds) allTarget[id] = 'target';
+    applyReviewChoices(allTarget);
+  }, [pendingReview, applyReviewChoices]);
+
+  const openEndOfDayReview = useCallback(() => {
+    const pastDailyPages = pagesRef.current
+      .filter((p) => p.kind === 'daily' && p.dateKey && p.dateKey < todayKey)
+      .sort((a, b) => (a.dateKey || '').localeCompare(b.dateKey || ''));
+    const pastEntries = collectUnfinishedRootTodos(
+      blocksRef.current,
+      pastDailyPages.map((p) => p.id)
+    );
+    if (pastEntries.length > 0) {
+      const subtaskCounts: Record<string, number> = {};
+      for (const entry of pastEntries) {
+        subtaskCounts[entry.block.id] = entry.subtaskCount;
+      }
+      const lastPastKey =
+        pastDailyPages[pastDailyPages.length - 1]?.dateKey || addDays(todayKey, -1);
+      setPendingReview({
+        mode: 'midnight',
+        fromDateKey: lastPastKey,
+        targetLabel: 'Today',
+        targetDateKey: todayKey,
+        taskIds: pastEntries.map((e) => e.block.id),
+        subtaskCounts,
+      });
+      return;
+    }
+
+    const currentToday = pagesRef.current.find(
+      (p) => p.kind === 'daily' && p.dateKey === todayKey
+    );
+    if (!currentToday) {
+      showToast('No unfinished tasks to review', false);
+      return;
+    }
+    const todayEntries = collectUnfinishedRootTodos(blocksRef.current, [currentToday.id]);
+    if (todayEntries.length === 0) {
+      showToast('All tasks are done — nothing left to roll over', false);
+      return;
+    }
+    const subtaskCounts: Record<string, number> = {};
+    for (const entry of todayEntries) {
+      subtaskCounts[entry.block.id] = entry.subtaskCount;
+    }
+    setPendingReview({
+      mode: 'manual',
+      fromDateKey: todayKey,
+      targetLabel: 'Tomorrow',
+      targetDateKey: tomorrowKey,
+      taskIds: todayEntries.map((e) => e.block.id),
+      subtaskCounts,
+    });
+  }, [todayKey, tomorrowKey, showToast]);
+
+  const dismissReview = useCallback(() => {
+    setPendingReview((prev) => {
+      if (prev?.mode === 'midnight') {
+        showToast('Unfinished tasks kept safe — open End-of-day review from ⋯ menu anytime', false);
+      }
+      return null;
+    });
+  }, [showToast]);
 
   const jumpToBlock = useCallback((pageId: string, blockId: string) => {
     setActivePageId(pageId);
@@ -1124,6 +1639,7 @@ export function useWorkspace() {
       dailyQuote,
       reminderInterval,
       dailyHistory,
+      streak,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json',
@@ -1135,7 +1651,7 @@ export function useWorkspace() {
     a.click();
     URL.revokeObjectURL(url);
     showToast('Backup exported as JSON', false);
-  }, [activePageId, splitTomorrow, todayKey, theme, dailyQuote, reminderInterval, dailyHistory, showToast]);
+  }, [activePageId, splitTomorrow, todayKey, theme, dailyQuote, reminderInterval, dailyHistory, streak, showToast]);
 
   const importWorkspaceJson = useCallback(
     async (file: File) => {
@@ -1156,6 +1672,7 @@ export function useWorkspace() {
         if (validated.dailyQuote !== undefined) setDailyQuote(validated.dailyQuote);
         if (validated.reminderInterval !== undefined) setReminderInterval(validated.reminderInterval);
         if (validated.dailyHistory) setDailyHistory(validated.dailyHistory);
+        if (validated.streak) setStreak(validated.streak);
         showToast('Workspace backup restored', true);
       } catch {
         showToast('Invalid JSON backup file', false);
@@ -1171,6 +1688,7 @@ export function useWorkspace() {
     setBlocks(fresh.blocks);
     setActivePageId(fresh.activePageId);
     setDailyHistory({});
+    setStreak({ ...EMPTY_STREAK });
     setSplitTomorrow(false);
     setActiveTimer(null);
     showToast('Cleared to a fresh workspace', true);
@@ -1183,6 +1701,7 @@ export function useWorkspace() {
     setBlocks(seed.blocks);
     setActivePageId(seed.activePageId);
     setDailyHistory(seed.dailyHistory || {});
+    setStreak(seed.streak || { ...EMPTY_STREAK });
     setSplitTomorrow(false);
     showToast('Sample workspace loaded', true);
   }, [pushUndo, showToast]);
@@ -1243,6 +1762,8 @@ export function useWorkspace() {
     backlogPageId: BACKLOG_PAGE_ID,
     backlogItems,
     backlogCount,
+    completedTodos,
+    completedCount,
     splitTomorrow,
     setSplitTomorrow,
     theme,
@@ -1260,6 +1781,16 @@ export function useWorkspace() {
     reminderInterval,
     setReminderInterval,
     dailyHistory,
+    streak,
+    streakCelebration,
+    dismissStreakCelebration,
+    priorityPromptBlock:
+      priorityPromptBlockId
+        ? blocks.find((b) => b.id === priorityPromptBlockId) ?? null
+        : null,
+    answerPriorityPrompt,
+    toggleBlockPriority,
+    notifyTaskCreated,
     triggerReminder,
     desktopAlerts,
     toggleDesktopAlerts,
@@ -1270,6 +1801,7 @@ export function useWorkspace() {
     resetTimer,
     stopTimer,
     toast,
+    showToast,
     dismissToast,
     canUndo: undoStack.length > 0,
     undo,
@@ -1298,9 +1830,17 @@ export function useWorkspace() {
     reorderByDelta,
     moveBlock,
     moveBlockToBacklog,
+    moveUnfinishedToBacklog,
     addBacklogTask,
     moveBacklogToDay,
     moveUnfinishedToTomorrow,
+    pendingReview,
+    reviewTasks,
+    openEndOfDayReview,
+    applyReviewChoices,
+    pushAllReviewToBacklog,
+    pushAllReviewToTarget,
+    dismissReview,
     jumpToBlock,
     focusBlock,
     exportWorkspaceJson,

@@ -67,7 +67,18 @@ export interface Block {
   startTime?: string | null; // 24h "HH:MM", e.g. "08:00"
   endTime?: string | null; // 24h "HH:MM", e.g. "10:00"
   carriedFromDate?: string | null; // YYYY-MM-DD origin stamp when auto-rolled forward
+  completedAt?: number | null; // Epoch ms when task was slid/marked complete
+  completedDateKey?: string | null; // YYYY-MM-DD completion date for Completed archive grouping
+  isPriority?: boolean; // Pinned to the top of the task stack and highlighted in rich violet
   createdAt: number;
+}
+
+export interface StreakState {
+  count: number; // Current live daily streak count
+  best: number; // All-time best daily streak record
+  lastCompletedAt: number | null; // Epoch ms of most recent task completion
+  lastIncrementDateKey: string | null; // YYYY-MM-DD when streak count was last incremented/started
+  expiresAt: number | null; // Epoch ms deadline (24h after last completion)
 }
 
 export interface DailyQuote {
@@ -115,11 +126,13 @@ export interface WorkspaceSnapshot {
   dailyQuote?: DailyQuote | null;
   reminderInterval?: ReminderIntervalMinutes;
   dailyHistory?: Record<string, DailyStatEntry>;
+  streak?: StreakState;
 }
 
 export interface UndoEntry {
   pages: Page[];
   blocks: Block[];
+  streak?: StreakState;
   label: string;
 }
 

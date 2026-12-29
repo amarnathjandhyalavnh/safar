@@ -3,7 +3,9 @@ import {
   BarChart3,
   Calendar,
   CalendarPlus,
+  CheckCircle2,
   Inbox,
+  Lock,
   Moon,
   Plus,
   Search,
@@ -16,6 +18,7 @@ import {
   addDays,
   formatDailyTitle,
   formatMonthDay,
+  isPastDate,
 } from '../utils/dates';
 import { computePageStats } from '../utils/tree';
 import BranchedMenu, { BranchedMenuItem } from './BranchedMenu';
@@ -28,11 +31,13 @@ interface SidebarProps {
   pages: Page[];
   blocks: Block[];
   activePageId: string;
-  activeView: 'page' | 'recap' | 'backlog';
+  activeView: 'page' | 'recap' | 'backlog' | 'completed';
   onOpenRecap: () => void;
   backlogPageId: string;
   backlogCount: number;
   onOpenBacklog: () => void;
+  completedCount: number;
+  onOpenCompleted: () => void;
   todayKey: string;
   tomorrowKey: string;
   theme: ThemeMode;
@@ -60,6 +65,8 @@ export function Sidebar({
   backlogPageId,
   backlogCount,
   onOpenBacklog,
+  completedCount,
+  onOpenCompleted,
   todayKey,
   tomorrowKey,
   theme,
@@ -116,8 +123,17 @@ export function Sidebar({
     return map;
   }, [pages, backlogPageId]);
 
+  const isPastDailyPage = (pageId: string) => {
+    const p = pages.find((x) => x.id === pageId);
+    return Boolean(p && p.kind === 'daily' && p.dateKey && isPastDate(p.dateKey, todayKey));
+  };
+
   const handleDragOverPage = (e: React.DragEvent, pageId: string) => {
     if (!draggingBlockId) return;
+    if (isPastDailyPage(pageId)) {
+      e.dataTransfer.dropEffect = 'none';
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
@@ -127,6 +143,10 @@ export function Sidebar({
   const handleDropOnPage = (e: React.DragEvent, pageId: string) => {
     e.preventDefault();
     e.stopPropagation();
+    if (isPastDailyPage(pageId)) {
+      onHoverDropTarget(null);
+      return;
+    }
     const sourceId =
       draggingBlockId ||
       e.dataTransfer.getData('application/x-daystack-block') ||
@@ -444,6 +464,32 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => {
+              onOpenCompleted();
+              onCloseMobile();
+            }}
+            style={{
+              backgroundColor: activeView === 'completed' ? 'var(--active-item)' : 'transparent',
+              color: activeView === 'completed' ? 'var(--ink-strong)' : 'var(--ink)',
+            }}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-[6px] rounded-md text-[13.5px] transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.05] ${
+              activeView === 'completed' ? 'font-medium' : ''
+            }`}
+          >
+            <CheckCircle2 className="w-4 h-4 shrink-0" style={{ color: 'var(--emerald-ink)' }} />
+            <span className="flex-1 text-left truncate">Completed</span>
+            {completedCount > 0 && (
+              <span
+                className="font-mono-tabular text-[11px]"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                {completedCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               onOpenRecap();
               onCloseMobile();
             }}
@@ -505,6 +551,15 @@ export function Sidebar({
                   color: 'var(--ink-strong)',
                 }}
               />
+              {pickedDate && isPastDate(pickedDate, todayKey) && (
+                <p
+                  className="flex items-center gap-1 text-[11px] leading-snug"
+                  style={{ color: 'var(--ink-muted)' }}
+                >
+                  <Lock className="w-3 h-3 shrink-0" />
+                  <span>Past day — opens read-only history</span>
+                </p>
+              )}
               <div className="flex items-center justify-end gap-1.5">
                 <button
                   type="button"
@@ -519,7 +574,7 @@ export function Sidebar({
                   className="px-2.5 py-1 rounded text-[11.5px] font-medium text-white"
                   style={{ backgroundColor: 'var(--accent)' }}
                 >
-                  Open
+                  {pickedDate && isPastDate(pickedDate, todayKey) ? 'View history' : 'Plan day'}
                 </button>
               </div>
             </form>
@@ -529,6 +584,7 @@ export function Sidebar({
             {otherDailyPages.map((page) => {
               const active = activeView === 'page' && activePageId === page.id;
               const stats = computePageStats(blocks, page.id);
+              const isPast = Boolean(page.dateKey && isPastDate(page.dateKey, todayKey));
               const label = page.dateKey
                 ? formatDailyTitle(page.dateKey, todayKey)
                 : page.title;
@@ -538,6 +594,7 @@ export function Sidebar({
                 <button
                   key={page.id}
                   type="button"
+                  title={isPast ? `${label} (read-only history)` : label}
                   onClick={() => {
                     onSelectPage(page.id);
                     onCloseMobile();
@@ -562,10 +619,17 @@ export function Sidebar({
                     active ? 'font-medium' : ''
                   }`}
                 >
-                  <Calendar
-                    className="w-3.5 h-3.5 shrink-0"
-                    style={{ color: 'var(--ink-muted)' }}
-                  />
+                  {isPast ? (
+                    <Lock
+                      className="w-3.5 h-3.5 shrink-0 opacity-75"
+                      style={{ color: 'var(--ink-muted)' }}
+                    />
+                  ) : (
+                    <Calendar
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: 'var(--ink-muted)' }}
+                    />
+                  )}
                   <span className="truncate flex-1 text-left">{label}</span>
                   <span
                     className="font-mono-tabular text-[11px] shrink-0"

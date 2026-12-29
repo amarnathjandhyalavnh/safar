@@ -10,8 +10,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 const MODEL_CANDIDATES = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
 const RATE_LIMIT_COOLDOWN_MS = 15 * 60 * 1000;
+const GEMINI_TIMEOUT_MS = 12 * 1000;
 
 interface QuotePayload {
   quote: string;
@@ -28,8 +30,43 @@ interface ReminderPayload {
   generatedAt: number;
 }
 
+function parseBoundedInt(raw: string | undefined, fallback: number, min: number, max: number): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
 const modelCooldownUntil = new Map<string, number>();
 const dailyQuoteCache = new Map<string, QuotePayload>();
+const MAX_QUOTE_CACHE_ENTRIES = 60;
+const RATE_LIMIT_WINDOW_MS = parseBoundedInt(process.env.RATE_LIMIT_WINDOW_MS, 60 * 1000, 10_000, 3_600_000);
+const RATE_LIMIT_MAX_REQUESTS = parseBoundedInt(process.env.RATE_LIMIT_MAX_REQUESTS, 30, 1, 500);
+const MAX_RATE_LIMIT_ENTRIES = 5000;
+const requestLog = new Map<string, { count: number; resetAt: number }>();
+
+let cachedAiKey = '';
+let cachedAiClient: GoogleGenAI | null = null;
+
+function cacheDailyQuote(dateKey: string, payload: QuotePayload) {
+  if (!dateKey) return;
+  if (dailyQuoteCache.has(dateKey)) {
+    dailyQuoteCache.delete(dateKey);
+  } else if (dailyQuoteCache.size >= MAX_QUOTE_CACHE_ENTRIES) {
+    const oldestKey = dailyQuoteCache.keys().next().value;
+    if (oldestKey) dailyQuoteCache.delete(oldestKey);
+  }
+  dailyQuoteCache.set(dateKey, payload);
+}
+
+function stripControlChars(input: string): string {
+  return input.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function sanitizeDateKey(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : '';
+}
 
 const VIVEKANANDA_QUOTES: Array<{
   quote: string;
@@ -185,6 +222,20 @@ interface JsonInteractionRequest {
   };
 }
 
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Upstream AI request timed out')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function createInteractionWithFallback(
   ai: GoogleGenAI,
   params: JsonInteractionRequest
@@ -197,14 +248,17 @@ async function createInteractionWithFallback(
     if (cooldownEnd > now) continue;
 
     try {
-      const response = await ai.interactions.create({
-        model,
-        store: false,
-        generation_config: { thinking_level: 'low' },
-        system_instruction: params.system_instruction,
-        input: params.input,
-        response_format: params.response_format,
-      });
+      const response = await withTimeout(
+        ai.interactions.create({
+          model,
+          store: false,
+          generation_config: { thinking_level: 'low' },
+          system_instruction: params.system_instruction,
+          input: params.input,
+          response_format: params.response_format,
+        }),
+        GEMINI_TIMEOUT_MS
+      );
       return { output_text: response.output_text };
     } catch (err) {
       lastError = err;
@@ -221,64 +275,130 @@ async function createInteractionWithFallback(
 
 function getAiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
-  return new GoogleGenAI({
+  if (!apiKey) {
+    cachedAiKey = '';
+    cachedAiClient = null;
+    return null;
+  }
+  if (cachedAiClient && cachedAiKey === apiKey) {
+    return cachedAiClient;
+  }
+  cachedAiKey = apiKey;
+  cachedAiClient = new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
+  return cachedAiClient;
 }
 
 function sanitizeTasks(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter((item): item is string => typeof item === 'string')
-    .map((s) => s.trim().slice(0, 120))
+    .map((s) => stripControlChars(s).slice(0, 120))
     .filter(Boolean)
     .slice(0, 15);
+}
+
+function sanitizeBoundedCount(raw: unknown, fallback: number, max = 500): number {
+  if (typeof raw !== 'number' && typeof raw !== 'string') return fallback;
+  if (typeof raw === 'string' && !raw.trim()) return fallback;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.min(max, Math.round(num)));
+}
+
+function getPlainBody(req: Request): Record<string, unknown> {
+  if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+    return req.body as Record<string, unknown>;
+  }
+  return {};
 }
 
 function parseModelJson<T>(rawText: string): T | null {
   const trimmed = rawText.trim();
   if (!trimmed) return null;
-  try {
-    return JSON.parse(trimmed) as T;
-  } catch {
-    // Handle occasional fenced JSON blocks defensively
-    const match = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    if (match?.[1]) {
-      try {
-        return JSON.parse(match[1].trim()) as T;
-      } catch {
-        return null;
-      }
+  const parseCandidate = (text: string): T | null => {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as T)
+        : null;
+    } catch {
+      return null;
     }
+  };
+  const direct = parseCandidate(trimmed);
+  if (direct) return direct;
+  // Handle occasional fenced JSON blocks defensively
+  const match = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (match?.[1]) {
+    return parseCandidate(match[1].trim());
+  }
+  return null;
+}
+
+function normalizeOrigin(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  if (trimmed === '*') {
+    if (IS_PRODUCTION) {
+      console.warn('[server] Ignoring wildcard "*" in CORS_ORIGINS in production.');
+    }
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (IS_PRODUCTION && parsed.protocol !== 'https:') {
+      console.warn(`[server] Ignoring non-HTTPS CORS origin in production: ${parsed.origin}`);
+      return null;
+    }
+    return parsed.origin;
+  } catch {
     return null;
   }
 }
 
 const app = express();
 app.disable('x-powered-by');
+// Render places a single load balancer proxy hop in front of the Node service.
+// Using hop count 1 reads the proxy-appended IP and avoids trusting spoofed leftmost X-Forwarded-For values.
 app.set('trust proxy', 1);
 
-const allowedOrigins = (process.env.CORS_ORIGINS || '')
-  .split(',')
-  .map((s) => s.trim().replace(/\/+$/, ''))
-  .filter(Boolean);
+const allowedOrigins = new Set(
+  (process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map(normalizeOrigin)
+    .filter((origin): origin is string => Boolean(origin))
+);
 
 app.use((req: Request, res: Response, next: NextFunction) => {
-  const origin = req.headers.origin;
-  if (origin) {
-    const cleanOrigin = origin.replace(/\/+$/, '');
-    const isLocalDev = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleanOrigin);
-    if (allowedOrigins.includes('*') || allowedOrigins.includes(cleanOrigin) || isLocalDev) {
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Vary', 'Origin');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+  const rawOrigin = req.headers.origin;
+  let originAllowed = true;
+  if (rawOrigin) {
+    res.setHeader('Vary', 'Origin');
+    let cleanOrigin = '';
+    try {
+      cleanOrigin = new URL(rawOrigin).origin;
+    } catch {
+      cleanOrigin = '';
+    }
+    const isLocalDev =
+      !IS_PRODUCTION && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(cleanOrigin);
+    originAllowed = Boolean(cleanOrigin) && (allowedOrigins.has(cleanOrigin) || isLocalDev);
+    if (originAllowed) {
+      res.setHeader('Access-Control-Allow-Origin', cleanOrigin);
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Accept');
+      res.setHeader('Access-Control-Max-Age', '86400');
     }
   }
   if (req.method === 'OPTIONS') {
-    res.status(204).end();
+    res.status(originAllowed ? 204 : 403).end();
     return;
   }
   next();
@@ -286,24 +406,62 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 
 app.use(express.json({ limit: '64kb' }));
 
+function rateLimitApi(req: Request, res: Response, next: NextFunction) {
+  const now = Date.now();
+  // Prune expired buckets and cap map size so memory stays bounded under burst traffic
+  if (requestLog.size > MAX_RATE_LIMIT_ENTRIES) {
+    for (const [ip, entry] of requestLog) {
+      if (entry.resetAt <= now) requestLog.delete(ip);
+    }
+    if (requestLog.size >= MAX_RATE_LIMIT_ENTRIES) {
+      const oldestKey = requestLog.keys().next().value;
+      if (oldestKey) requestLog.delete(oldestKey);
+    }
+  }
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  let current = requestLog.get(clientIp);
+  if (!current || current.resetAt <= now) {
+    current = { count: 0, resetAt: now + RATE_LIMIT_WINDOW_MS };
+    requestLog.set(clientIp, current);
+  }
+
+  const resetSeconds = Math.max(1, Math.ceil((current.resetAt - now) / 1000));
+  res.setHeader('RateLimit-Limit', String(RATE_LIMIT_MAX_REQUESTS));
+  res.setHeader('RateLimit-Reset', String(resetSeconds));
+
+  if (current.count >= RATE_LIMIT_MAX_REQUESTS) {
+    res.setHeader('RateLimit-Remaining', '0');
+    res.setHeader('Retry-After', String(resetSeconds));
+    res.status(429).json({
+      error: 'Too many requests. Please wait a moment.',
+      retryAfterSeconds: resetSeconds,
+    });
+    return;
+  }
+
+  current.count += 1;
+  res.setHeader('RateLimit-Remaining', String(Math.max(0, RATE_LIMIT_MAX_REQUESTS - current.count)));
+  next();
+}
+
 app.get('/api/health', (_req: Request, res: Response) => {
-  res.json({ ok: true });
+  res.json({ ok: true, uptime: Math.round(process.uptime()) });
 });
 
-app.post('/api/quote', async (req: Request, res: Response) => {
-  const tasks = sanitizeTasks(req.body?.tasks);
+app.post('/api/quote', rateLimitApi, async (req: Request, res: Response) => {
+  const body = getPlainBody(req);
+  const tasks = sanitizeTasks(body.tasks);
   const timeOfDay =
-    typeof req.body?.timeOfDay === 'string' &&
-    ['morning', 'afternoon', 'evening', 'night'].includes(req.body.timeOfDay)
-      ? req.body.timeOfDay
+    typeof body.timeOfDay === 'string' &&
+    ['morning', 'afternoon', 'evening', 'night'].includes(body.timeOfDay)
+      ? body.timeOfDay
       : 'morning';
-  const dateKey =
-    typeof req.body?.dateKey === 'string' ? req.body.dateKey.slice(0, 20) : '';
+  const dateKey = sanitizeDateKey(body.dateKey);
   const previousQuote =
-    typeof req.body?.previousQuote === 'string'
-      ? req.body.previousQuote.trim().slice(0, 240)
+    typeof body.previousQuote === 'string'
+      ? stripControlChars(body.previousQuote).slice(0, 240)
       : '';
-  const force = Boolean(req.body?.force);
+  const force = Boolean(body.force);
 
   // Serve cached quote for automatic same-day loads so quota isn't wasted across reloads/tabs
   if (!force && dateKey) {
@@ -317,7 +475,7 @@ app.post('/api/quote', async (req: Request, res: Response) => {
   const ai = getAiClient();
   if (!ai) {
     const fallback = buildFallbackQuote(tasks, dateKey, previousQuote);
-    if (dateKey && !force) dailyQuoteCache.set(dateKey, fallback);
+    if (dateKey && !force) cacheDailyQuote(dateKey, fallback);
     res.json(fallback);
     return;
   }
@@ -371,49 +529,47 @@ app.post('/api/quote', async (req: Request, res: Response) => {
 
     if (!parsed || !parsed.quote || !parsed.actionNudge) {
       const fallback = buildFallbackQuote(tasks, dateKey, previousQuote);
-      if (dateKey) dailyQuoteCache.set(dateKey, fallback);
+      if (dateKey) cacheDailyQuote(dateKey, fallback);
       res.json(fallback);
       return;
     }
 
     const payload: QuotePayload = {
-      quote: String(parsed.quote).trim().replace(/^[“"]+|[”"]+$/g, ''),
-      attribution: String(parsed.attribution || 'Swami Vivekananda').trim(),
-      theme: String(parsed.theme || 'Daily strength').trim(),
-      actionNudge: String(parsed.actionNudge).trim(),
+      quote: stripControlChars(String(parsed.quote)).replace(/^[“"]+|[”"]+$/g, '').slice(0, 280),
+      attribution: stripControlChars(String(parsed.attribution || 'Swami Vivekananda')).slice(0, 80),
+      theme: stripControlChars(String(parsed.theme || 'Daily strength')).slice(0, 60),
+      actionNudge: stripControlChars(String(parsed.actionNudge)).slice(0, 180),
       generatedAt: Date.now(),
     };
-    if (dateKey) dailyQuoteCache.set(dateKey, payload);
+    if (dateKey) cacheDailyQuote(dateKey, payload);
     res.json(payload);
   } catch (err) {
     if (!isRateLimitError(err)) {
-      console.warn('[api/quote] fallback used:', err instanceof Error ? err.message : err);
+      console.warn('[api/quote] fallback used:', err instanceof Error ? err.message : 'Upstream error');
     }
     const fallback = buildFallbackQuote(tasks, dateKey, previousQuote);
-    if (dateKey && !force) dailyQuoteCache.set(dateKey, fallback);
+    if (dateKey && !force) cacheDailyQuote(dateKey, fallback);
     res.json(fallback);
   }
 });
 
-app.post('/api/reminder', async (req: Request, res: Response) => {
-  const tasks = sanitizeTasks(req.body?.tasks);
-  const completedCount = Number.isFinite(Number(req.body?.completedCount))
-    ? Math.max(0, Math.min(200, Number(req.body.completedCount)))
-    : 0;
-  const totalCount = Number.isFinite(Number(req.body?.totalCount))
-    ? Math.max(0, Math.min(200, Number(req.body.totalCount)))
-    : tasks.length + completedCount;
+app.post('/api/reminder', rateLimitApi, async (req: Request, res: Response) => {
+  const body = getPlainBody(req);
+  const tasks = sanitizeTasks(body.tasks);
+  const completedCount = sanitizeBoundedCount(body.completedCount, 0);
+  const rawTotal = sanitizeBoundedCount(body.totalCount, tasks.length + completedCount);
+  const totalCount = Math.max(completedCount, rawTotal);
   const currentTime =
-    typeof req.body?.currentTime === 'string'
-      ? req.body.currentTime.slice(0, 32)
+    typeof body.currentTime === 'string'
+      ? stripControlChars(body.currentTime).slice(0, 32)
       : '';
   const activeBlock =
-    typeof req.body?.activeBlock === 'string'
-      ? req.body.activeBlock.trim().slice(0, 120)
+    typeof body.activeBlock === 'string'
+      ? stripControlChars(body.activeBlock).slice(0, 120)
       : '';
   const nextBlock =
-    typeof req.body?.nextBlock === 'string'
-      ? req.body.nextBlock.trim().slice(0, 120)
+    typeof body.nextBlock === 'string'
+      ? stripControlChars(body.nextBlock).slice(0, 120)
       : '';
 
   const ai = getAiClient();
@@ -492,21 +648,24 @@ app.all('/api/*', (_req: Request, res: Response) => {
 
 // Error handler for malformed JSON bodies or unexpected Express errors
 app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, _next: NextFunction) => {
+  if (err?.type === 'entity.too.large') {
+    res.status(413).json({ error: 'Request body is too large.' });
+    return;
+  }
   if (err?.type === 'entity.parse.failed' || err?.status === 400) {
     res.status(400).json({ error: 'Invalid JSON request body.' });
     return;
   }
-  console.error('[server] unhandled error:', err);
+  console.error('[server] unhandled error:', err instanceof Error ? err.message : 'Unknown error');
   res.status(500).json({ error: 'Internal server error.' });
 });
 
 async function startServer() {
-  const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(__dirname, 'dist');
   const hasDistIndex = fs.existsSync(path.join(distDir, 'index.html'));
 
   const serveStatic = () => {
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { dotfiles: 'ignore', index: 'index.html' }));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
@@ -515,7 +674,7 @@ async function startServer() {
   const httpServer = http.createServer(app);
   const disableHmr = process.env.DISABLE_HMR === 'true';
 
-  if (!isProd) {
+  if (!IS_PRODUCTION) {
     try {
       const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
@@ -538,14 +697,29 @@ async function startServer() {
   } else if (hasDistIndex) {
     serveStatic();
   } else {
+    app.get('/', (_req: Request, res: Response) => {
+      res.json({
+        ok: true,
+        service: 'safar-api',
+        endpoints: ['/api/health', '/api/quote', '/api/reminder'],
+      });
+    });
     app.get('*', (_req: Request, res: Response) => {
-      res.status(503).send('Build output not found. Run npm run build first.');
+      res.status(404).json({ error: 'Not found.' });
     });
   }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Safar server listening on http://localhost:${PORT}`);
   });
+
+  const shutdown = (signal: string) => {
+    console.log(`[server] ${signal} received, closing HTTP server...`);
+    httpServer.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

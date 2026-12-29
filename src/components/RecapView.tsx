@@ -54,8 +54,8 @@ export function RecapView({
   const growthNegative = summary.growthRate !== null && summary.growthRate < 0;
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="max-w-[920px] mx-auto px-5 sm:px-8 py-7 sm:py-9 space-y-6">
+    <div className="h-full overflow-y-auto ambient-canvas-grid">
+      <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
         {/* Header row */}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">

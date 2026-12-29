@@ -120,6 +120,34 @@ export function getCurrentMinutesNow(): number {
   return now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
 }
 
+export function getNowWholeMinutes(now: Date = new Date()): number {
+  return now.getHours() * 60 + now.getMinutes();
+}
+
+/**
+ * Returns the earliest schedulable minute-of-day on Today rounded up to `step`
+ * minutes (matching the TimeWheel increment), or null if no valid slot remains
+ * before midnight.
+ */
+export function getNextValidSlotMinutes(nowMins: number, step = 5): number | null {
+  const safeStep = Math.max(1, step);
+  const rounded = Math.ceil(Math.floor(nowMins) / safeStep) * safeStep;
+  return rounded >= 24 * 60 ? null : rounded;
+}
+
+/**
+ * Returns true if `timeStr` (HH:MM) is strictly earlier than the current minute
+ * of Today.
+ */
+export function isPastTimeToday(
+  timeStr: string | null | undefined,
+  nowMins: number
+): boolean {
+  const parsed = parseTimeToMinutes(timeStr);
+  if (parsed === null) return false;
+  return parsed < Math.floor(nowMins);
+}
+
 export function getTimeOfDay(): 'morning' | 'afternoon' | 'evening' | 'night' {
   const h = new Date().getHours();
   if (h >= 5 && h < 12) return 'morning';
@@ -144,4 +172,16 @@ export function formatCurrentClockTime(): string {
     hour: 'numeric',
     minute: '2-digit',
   });
+}
+
+export function formatCompletionTime(timestamp?: number | null): string {
+  if (!timestamp || !Number.isFinite(timestamp)) return '';
+  try {
+    return new Date(timestamp).toLocaleTimeString('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
 }

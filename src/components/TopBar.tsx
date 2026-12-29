@@ -4,6 +4,7 @@ import {
   Bell,
   Columns2,
   Download,
+  Flame,
   Moon,
   MoreHorizontal,
   PanelLeft,
@@ -14,8 +15,12 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { Page, ReminderIntervalMinutes, ThemeMode } from '../types';
+import { Page, ReminderIntervalMinutes, StreakState, ThemeMode } from '../types';
 import { formatDailyTitle, formatMonthDay } from '../utils/dates';
+import {
+  EMPTY_STREAK,
+  getLiveStreakStatus,
+} from '../utils/streak';
 import { LiveClock } from './LiveClock';
 import { ReminderMenuContent } from './ReminderPopover';
 
@@ -23,7 +28,7 @@ interface TopBarProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   activePage: Page | null;
-  activeView: 'page' | 'recap' | 'backlog';
+  activeView: 'page' | 'recap' | 'backlog' | 'completed';
   onToggleRecap: () => void;
   todayKey: string;
   theme: ThemeMode;
@@ -42,7 +47,9 @@ interface TopBarProps {
   onExportJson: () => void;
   onImportJson: (file: File) => void;
   onOpenReset: () => void;
+  onOpenEndOfDayReview: () => void;
   onRestoreSample: () => void;
+  streak?: StreakState;
 }
 
 export function TopBar({
@@ -68,13 +75,17 @@ export function TopBar({
   onExportJson,
   onImportJson,
   onOpenReset,
+  onOpenEndOfDayReview,
   onRestoreSample,
+  streak = EMPTY_STREAK,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [reminderOpen, setReminderOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const reminderRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const streakStatus = getLiveStreakStatus(streak, Date.now());
 
   useEffect(() => {
     if (!menuOpen && !reminderOpen) return;
@@ -141,6 +152,8 @@ export function TopBar({
               ? 'Weekly Recap'
               : activeView === 'backlog'
               ? 'Someday Backlog'
+              : activeView === 'completed'
+              ? 'Completed'
               : splitTomorrow
               ? 'Today & Tomorrow'
               : breadcrumbTitle}
@@ -161,13 +174,39 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Right: Live clock, Recap, Morning/Night mode, Reminder bell, Split View, Search, More */}
+      {/* Right: Live clock, Streak, Recap, Morning/Night mode, Reminder bell, Split View, Search, More */}
       <div className="flex items-center gap-1.5 shrink-0">
         {activeView === 'page' && (
           <div className="hidden md:block">
             <LiveClock />
           </div>
         )}
+
+        <div
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] font-medium font-mono-tabular whitespace-nowrap shrink-0 border"
+          style={{
+            backgroundColor: streakStatus.isActive
+              ? 'rgba(109, 40, 217, 0.14)'
+              : 'transparent',
+            borderColor: streakStatus.isActive
+              ? 'rgba(139, 92, 246, 0.38)'
+              : 'transparent',
+            color: streakStatus.isActive ? '#8B5CF6' : 'var(--ink-muted)',
+          }}
+          title={
+            streakStatus.isActive
+              ? `${streakStatus.displayCount}-day streak · Best ${streakStatus.best}d`
+              : `No active streak · Plan and finish a task to start · Best ${streakStatus.best}d`
+          }
+          aria-label={
+            streakStatus.isActive
+              ? `${streakStatus.displayCount} day streak, best ${streakStatus.best} days`
+              : '0 day streak'
+          }
+        >
+          <Flame className="w-3.5 h-3.5 shrink-0" />
+          <span>{streakStatus.displayCount}d</span>
+        </div>
 
         <button
           type="button"
@@ -302,6 +341,19 @@ export function TopBar({
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>Undo last change</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenEndOfDayReview();
+                  setMenuOpen(false);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-1.5 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                style={{ color: 'var(--ink)' }}
+              >
+                <Moon className="w-3.5 h-3.5" style={{ color: 'var(--accent-ink)' }} />
+                <span>End-of-day review</span>
               </button>
 
               <div className="my-1 h-px" style={{ backgroundColor: 'var(--hairline)' }} />

@@ -17,7 +17,7 @@ export function DailyQuoteBanner({
   return (
     <section
       aria-label="Daily Swami Vivekananda motivation"
-      className="ml-10 mt-4 rounded-2xl border overflow-hidden transition-all"
+      className="mt-5 rounded-2xl border overflow-hidden transition-all"
       style={{
         background:
           'radial-gradient(ellipse at 10% 0%, rgba(220, 38, 38, 0.34), transparent 58%), radial-gradient(ellipse at 92% 100%, rgba(127, 29, 29, 0.32), transparent 60%), linear-gradient(135deg, #080203 0%, #170407 48%, #0B0204 100%)',
@@ -26,10 +26,10 @@ export function DailyQuoteBanner({
           '0 14px 36px -14px rgba(185, 28, 28, 0.58), inset 0 1px 0 rgba(254, 202, 202, 0.14)',
       }}
     >
-      <div className="px-5 sm:px-6 py-5">
-        <div className="flex items-start justify-between gap-4">
+      <div className="px-4 sm:px-6 py-4 sm:py-5">
+        <div className="flex items-start justify-between gap-3 sm:gap-4">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2 text-[11.5px] font-semibold tracking-[0.06em] uppercase mb-2.5">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] sm:text-[11.5px] font-semibold tracking-[0.06em] uppercase mb-2.5">
               <Flame
                 className="w-4 h-4 shrink-0"
                 style={{ color: '#EF4444' }}
@@ -79,29 +79,23 @@ export function DailyQuoteBanner({
             ) : quote ? (
               <>
                 <blockquote
-                  className="text-[19px] sm:text-[22px] font-semibold leading-[1.38] tracking-[-0.02em]"
+                  className="text-[18px] sm:text-[22px] font-semibold leading-[1.36] tracking-[-0.02em] break-words"
                   style={{ color: '#FFF5F5' }}
                 >
                   “{quote.quote}”
                 </blockquote>
 
-                <div
-                  className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px]"
-                  style={{ color: '#FCA5A5' }}
-                >
-                  <span className="font-semibold" style={{ color: '#FFFFFF' }}>
+                <div className="mt-3 space-y-1">
+                  <div className="text-[13px] font-semibold" style={{ color: '#FFFFFF' }}>
                     — {quote.attribution}
-                  </span>
+                  </div>
                   {quote.actionNudge && (
-                    <>
-                      <span
-                        style={{ color: 'rgba(248, 113, 113, 0.5)' }}
-                        aria-hidden="true"
-                      >
-                        ·
-                      </span>
-                      <span style={{ color: '#F4CCCC' }}>{quote.actionNudge}</span>
-                    </>
+                    <p
+                      className="text-[12.5px] sm:text-[13px] leading-relaxed break-words"
+                      style={{ color: '#F4CCCC' }}
+                    >
+                      {quote.actionNudge}
+                    </p>
                   )}
                 </div>
 

@@ -5,6 +5,7 @@ import {
   DropPosition,
   SlashMenuState,
 } from './types';
+import { formatDailyTitle, formatMonthDay } from './utils/dates';
 import { getVisibleOrderedBlocks } from './utils/tree';
 import { useWorkspace } from './hooks/useWorkspace';
 import { Sidebar } from './components/Sidebar';
@@ -12,9 +13,13 @@ import { TopBar } from './components/TopBar';
 import { PageView } from './components/PageView';
 import { RecapView } from './components/RecapView';
 import { BacklogView } from './components/BacklogView';
+import { CompletedView } from './components/CompletedView';
 import { SlashMenu, filterSlashCommands } from './components/SlashMenu';
 import { SearchModal } from './components/SearchModal';
 import { ResetModal } from './components/ResetModal';
+import { MidnightReviewModal } from './components/MidnightReviewModal';
+import { PriorityPromptModal } from './components/PriorityPromptModal';
+import { StreakBlazeCelebration } from './components/StreakBlazeCelebration';
 import { ReminderBanner } from './components/ReminderPopover';
 import { TimerBar } from './components/TimerBar';
 import { Toast } from './components/Toast';
@@ -27,7 +32,7 @@ export default function App() {
   );
   const [searchOpen, setSearchOpen] = useState(false);
   const [resetModalOpen, setResetModalOpen] = useState(false);
-  const [activeView, setActiveView] = useState<'page' | 'recap' | 'backlog'>('page');
+  const [activeView, setActiveView] = useState<'page' | 'recap' | 'backlog' | 'completed'>('page');
 
   const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<ActiveDropTarget>(null);
@@ -202,6 +207,11 @@ export default function App() {
           ws.setSplitTomorrow(false);
           setActiveView('backlog');
         }}
+        completedCount={ws.completedCount}
+        onOpenCompleted={() => {
+          ws.setSplitTomorrow(false);
+          setActiveView('completed');
+        }}
         todayKey={ws.todayKey}
         tomorrowKey={ws.tomorrowKey}
         theme={ws.theme}
@@ -263,7 +273,9 @@ export default function App() {
           onExportJson={ws.exportWorkspaceJson}
           onImportJson={ws.importWorkspaceJson}
           onOpenReset={() => setResetModalOpen(true)}
+          onOpenEndOfDayReview={ws.openEndOfDayReview}
           onRestoreSample={ws.restoreSampleWorkspace}
+          streak={ws.streak}
         />
 
         <main className="flex-1 min-h-0 flex">
@@ -289,6 +301,16 @@ export default function App() {
                 onAddTask={ws.addBacklogTask}
                 onUpdateContent={(id, content) => ws.updateBlock(id, { content })}
                 onPushToDay={ws.moveBacklogToDay}
+                onDelete={(id) => ws.deleteBlock(id)}
+              />
+            </div>
+          ) : activeView === 'completed' ? (
+            <div className="flex-1 min-w-0 min-h-0 h-full overflow-hidden">
+              <CompletedView
+                items={ws.completedTodos}
+                pages={ws.pages}
+                todayKey={ws.todayKey}
+                onRestore={ws.toggleTodoChecked}
                 onDelete={(id) => ws.deleteBlock(id)}
               />
             </div>
@@ -343,12 +365,19 @@ export default function App() {
                   }
                   backlogPageId={ws.backlogPageId}
                   onMoveToBacklog={ws.moveBlockToBacklog}
+                  onTogglePriority={ws.toggleBlockPriority}
+                  onNotifyTaskCreated={ws.notifyTaskCreated}
                   onMoveUnfinishedToTomorrow={ws.moveUnfinishedToTomorrow}
                   onFocusAdjacent={handleFocusAdjacent}
                   slashMenu={slashMenu}
                   onOpenSlashMenu={handleOpenSlashMenu}
                   onCloseSlashMenu={handleCloseSlashMenu}
                   onSlashKeyDown={handleSlashKeyDown}
+                  onNotify={(msg) => ws.showToast(msg, false)}
+                  onOpenCompleted={() => {
+                    ws.setSplitTomorrow(false);
+                    setActiveView('completed');
+                  }}
                 />
               </div>
 
@@ -397,12 +426,19 @@ export default function App() {
                   }
                   backlogPageId={ws.backlogPageId}
                   onMoveToBacklog={ws.moveBlockToBacklog}
+                  onTogglePriority={ws.toggleBlockPriority}
+                  onNotifyTaskCreated={ws.notifyTaskCreated}
                   onMoveUnfinishedToTomorrow={ws.moveUnfinishedToTomorrow}
                   onFocusAdjacent={handleFocusAdjacent}
                   slashMenu={slashMenu}
                   onOpenSlashMenu={handleOpenSlashMenu}
                   onCloseSlashMenu={handleCloseSlashMenu}
                   onSlashKeyDown={handleSlashKeyDown}
+                  onNotify={(msg) => ws.showToast(msg, false)}
+                  onOpenCompleted={() => {
+                    ws.setSplitTomorrow(false);
+                    setActiveView('completed');
+                  }}
                 />
               </div>
             </div>
@@ -416,6 +452,9 @@ export default function App() {
                   todayPageId={ws.todayPage?.id ?? null}
                   tomorrowPageId={ws.tomorrowPage?.id ?? null}
                   allBlocks={ws.blocks}
+                  dailyHistory={ws.dailyHistory}
+                  backlogItems={ws.backlogItems}
+                  streak={ws.streak}
                   dailyQuote={ws.dailyQuote}
                   quoteLoading={ws.quoteLoading}
                   quoteError={ws.quoteError}
@@ -453,12 +492,29 @@ export default function App() {
                   }
                   backlogPageId={ws.backlogPageId}
                   onMoveToBacklog={ws.moveBlockToBacklog}
+                  onTogglePriority={ws.toggleBlockPriority}
+                  onNotifyTaskCreated={ws.notifyTaskCreated}
                   onMoveUnfinishedToTomorrow={ws.moveUnfinishedToTomorrow}
+                  onMoveUnfinishedToBacklog={ws.moveUnfinishedToBacklog}
                   onFocusAdjacent={handleFocusAdjacent}
                   slashMenu={slashMenu}
                   onOpenSlashMenu={handleOpenSlashMenu}
                   onCloseSlashMenu={handleCloseSlashMenu}
                   onSlashKeyDown={handleSlashKeyDown}
+                  onNotify={(msg) => ws.showToast(msg, false)}
+                  onOpenCompleted={() => {
+                    ws.setSplitTomorrow(false);
+                    setActiveView('completed');
+                  }}
+                  onOpenBacklog={() => {
+                    ws.setSplitTomorrow(false);
+                    setActiveView('backlog');
+                  }}
+                  onOpenToday={() => {
+                    ws.setSplitTomorrow(false);
+                    setActiveView('page');
+                    ws.openOrCreateDailyPage(ws.todayKey);
+                  }}
                 />
               </div>
             )
@@ -513,6 +569,35 @@ export default function App() {
         onClose={() => setResetModalOpen(false)}
         onClearToday={ws.clearTodayTasks}
         onResetAll={ws.startFreshWorkspace}
+      />
+
+      <MidnightReviewModal
+        open={Boolean(ws.pendingReview && ws.reviewTasks.length > 0)}
+        mode={ws.pendingReview?.mode ?? 'midnight'}
+        sourceDateLabel={
+          ws.pendingReview
+            ? `${formatDailyTitle(ws.pendingReview.fromDateKey, ws.todayKey)} · ${formatMonthDay(
+                ws.pendingReview.fromDateKey
+              )}`
+            : ''
+        }
+        targetLabel={ws.pendingReview?.targetLabel ?? 'Today'}
+        tasks={ws.reviewTasks}
+        onApplyChoices={ws.applyReviewChoices}
+        onPushAllToBacklog={ws.pushAllReviewToBacklog}
+        onPushAllToTarget={ws.pushAllReviewToTarget}
+        onClose={ws.dismissReview}
+      />
+
+      <PriorityPromptModal
+        task={ws.priorityPromptBlock}
+        onConfirm={() => ws.answerPriorityPrompt(true)}
+        onDecline={() => ws.answerPriorityPrompt(false)}
+      />
+
+      <StreakBlazeCelebration
+        celebration={ws.streakCelebration}
+        onDone={ws.dismissStreakCelebration}
       />
 
       <ReminderBanner

@@ -1,6 +1,7 @@
 import { Block, DailyStatEntry, Page, WorkspaceSnapshot } from '../types';
 import { isValidCoverDataUrl } from './coverImage';
 import { addDays, getTodayKey } from './dates';
+import { EMPTY_STREAK, sanitizeStreak } from './streak';
 import { createDailyPage, runAutoRollover } from './tree';
 
 function createSeedDailyHistory(todayKey: string): Record<string, DailyStatEntry> {
@@ -154,6 +155,8 @@ export function createSeedWorkspace(): WorkspaceSnapshot {
       checked: true,
       startTime: '09:00',
       endTime: '11:00',
+      completedAt: now - 86400000 + 3600000,
+      completedDateKey: yesterdayKey,
       createdAt: now - 85000000,
     },
     {
@@ -166,6 +169,8 @@ export function createSeedWorkspace(): WorkspaceSnapshot {
       checked: true,
       startTime: '14:00',
       endTime: '15:00',
+      completedAt: now - 86400000 + 18000000,
+      completedDateKey: yesterdayKey,
       createdAt: now - 84000000,
     },
     {
@@ -178,6 +183,8 @@ export function createSeedWorkspace(): WorkspaceSnapshot {
       checked: true,
       startTime: '17:00',
       endTime: '17:30',
+      completedAt: now - 86400000 + 28800000,
+      completedDateKey: yesterdayKey,
       createdAt: now - 83000000,
     },
     {
@@ -234,6 +241,8 @@ export function createSeedWorkspace(): WorkspaceSnapshot {
       type: 'todo',
       content: 'Check keyboard focus order in settings drawer',
       checked: true,
+      completedAt: now - 2400000,
+      completedDateKey: todayKey,
       createdAt: now - 1490000,
     },
     {
@@ -287,6 +296,8 @@ export function createSeedWorkspace(): WorkspaceSnapshot {
       checked: true,
       startTime: '15:30',
       endTime: '16:15',
+      completedAt: now - 900000,
+      completedDateKey: todayKey,
       createdAt: now - 1300000,
     },
     {
@@ -484,7 +495,7 @@ export function createSeedWorkspace(): WorkspaceSnapshot {
       parentId: 'rd_2',
       order: 0,
       type: 'bullet',
-      content: 'Type [ ] followed by space for a To-do checkbox',
+      content: 'Type [ ] followed by space to create a task',
       createdAt: now - 108000000,
     },
     {
@@ -527,6 +538,7 @@ export function createSeedWorkspace(): WorkspaceSnapshot {
     dailyQuote: null,
     reminderInterval: 60,
     dailyHistory: createSeedDailyHistory(todayKey),
+    streak: { ...EMPTY_STREAK },
   };
 }
 
@@ -574,6 +586,7 @@ export function createEmptyWorkspace(): WorkspaceSnapshot {
     dailyQuote: null,
     reminderInterval: 60,
     dailyHistory: {},
+    streak: { ...EMPTY_STREAK },
   };
 }
 
@@ -689,6 +702,15 @@ function sanitizeWorkspaceEntities(
       startTime: sanitizeTime(b.startTime),
       endTime: sanitizeTime(b.endTime),
       carriedFromDate: typeof b.carriedFromDate === 'string' ? b.carriedFromDate : null,
+      completedAt:
+        type === 'todo' && b.checked && typeof b.completedAt === 'number' && Number.isFinite(b.completedAt)
+          ? b.completedAt
+          : null,
+      completedDateKey:
+        type === 'todo' && b.checked && typeof b.completedDateKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(b.completedDateKey)
+          ? b.completedDateKey
+          : null,
+      isPriority: type === 'todo' ? Boolean(b.isPriority) : undefined,
       createdAt: Number.isFinite(b.createdAt) ? (b.createdAt as number) : Date.now(),
     });
   }
@@ -837,6 +859,7 @@ export function loadWorkspace(): {
       dailyQuote: sanitizeDailyQuote(parsed.dailyQuote),
       reminderInterval,
       dailyHistory: sanitizeDailyHistory(parsed.dailyHistory),
+      streak: sanitizeStreak(parsed.streak),
     };
 
     if (needsMigrationBackup || rollover.movedCount > 0 || parsed.lastRolloverDate !== todayKey) {
@@ -912,5 +935,6 @@ export function validateImportPayload(data: unknown): WorkspaceSnapshot | null {
         ? candidate.reminderInterval
         : 60,
     dailyHistory: sanitizeDailyHistory(candidate.dailyHistory),
+    streak: sanitizeStreak(candidate.streak),
   };
 }

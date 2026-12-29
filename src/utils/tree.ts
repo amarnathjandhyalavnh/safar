@@ -290,6 +290,37 @@ export function deleteBlockSubtree(blocks: Block[], blockId: string): Block[] {
   return normalizeSiblingOrders(remaining, target.pageId, target.parentId);
 }
 
+/**
+ * Sets or clears a task's priority flag. When promoted to priority, the task
+ * moves to the very top of its sibling stack so all priority tasks sit cleanly
+ * above regular tasks.
+ */
+export function setBlockPriority(
+  blocks: Block[],
+  blockId: string,
+  isPriority: boolean
+): Block[] {
+  const target = blocks.find((b) => b.id === blockId);
+  if (!target || target.type !== 'todo') return blocks;
+
+  if (!isPriority) {
+    return blocks.map((b) => (b.id === blockId ? { ...b, isPriority: false } : b));
+  }
+
+  const updated = blocks.map((b) => (b.id === blockId ? { ...b, isPriority: true } : b));
+  const siblings = getChildren(updated, target.pageId, target.parentId);
+  const targetItem = siblings.find((b) => b.id === blockId);
+  if (!targetItem) return updated;
+
+  const otherPriority = siblings.filter((b) => b.id !== blockId && b.isPriority);
+  const nonPriority = siblings.filter((b) => b.id !== blockId && !b.isPriority);
+  const ordered = [targetItem, ...otherPriority, ...nonPriority];
+  const orderMap = new Map<string, number>();
+  ordered.forEach((b, idx) => orderMap.set(b.id, idx));
+
+  return updated.map((b) => (orderMap.has(b.id) ? { ...b, order: orderMap.get(b.id)! } : b));
+}
+
 export function duplicateBlockSubtree(
   blocks: Block[],
   blockId: string
@@ -510,10 +541,67 @@ export function moveUnfinishedTodosBetweenPages(
   return { blocks: nextBlocks, movedCount: rootsToMove.length };
 }
 
+export interface UnfinishedRootTodoEntry {
+  block: Block;
+  originPageId: string;
+  subtaskCount: number;
+}
+
+/**
+ * Collects unchecked root-level todo blocks across one or more pages (skipping
+ * todos whose ancestor is also an unchecked todo being collected, so nested
+ * subtasks stay attached to their parent).
+ */
+export function collectUnfinishedRootTodos(
+  blocks: Block[],
+  pageIds: string[]
+): UnfinishedRootTodoEntry[] {
+  if (pageIds.length === 0) return [];
+  const pageIdSet = new Set(pageIds);
+  const uncheckedIds = new Set(
+    blocks
+      .filter((b) => pageIdSet.has(b.pageId) && b.type === 'todo' && !b.checked)
+      .map((b) => b.id)
+  );
+  if (uncheckedIds.size === 0) return [];
+
+  const blockMap = new Map(blocks.map((b) => [b.id, b]));
+  const hasUncheckedAncestor = (b: Block): boolean => {
+    let curr = b.parentId ? blockMap.get(b.parentId) : undefined;
+    while (curr) {
+      if (uncheckedIds.has(curr.id)) return true;
+      curr = curr.parentId ? blockMap.get(curr.parentId) : undefined;
+    }
+    return false;
+  };
+
+  const entries: UnfinishedRootTodoEntry[] = [];
+  for (const pageId of pageIds) {
+    const walk = (parentId: string | null) => {
+      const kids = getChildren(blocks, pageId, parentId);
+      for (const kid of kids) {
+        if (uncheckedIds.has(kid.id) && !hasUncheckedAncestor(kid)) {
+          const desc = getDescendantIds(blocks, kid.id);
+          let subtaskCount = 0;
+          for (const dId of desc) {
+            const d = blockMap.get(dId);
+            if (d && d.type === 'todo' && !d.checked) subtaskCount += 1;
+          }
+          entries.push({ block: kid, originPageId: pageId, subtaskCount });
+        } else {
+          walk(kid.id);
+        }
+      }
+    };
+    walk(null);
+  }
+  return entries;
+}
+
 export function getBlockLabel(type: BlockType): string {
   switch (type) {
     case 'todo':
-      return 'To-do';
+      return 'Task';
     case 'text':
       return 'Text';
     case 'h1':

@@ -24,7 +24,8 @@ export function getApiBaseUrl(): string | null {
 
   if (
     typeof window !== 'undefined' &&
-    window.location.hostname.endsWith('.github.io')
+    (window.location.hostname.endsWith('.github.io') ||
+      window.location.hostname.endsWith('.vercel.app'))
   ) {
     return null;
   }
@@ -52,7 +53,10 @@ export async function fetchApiJson(
   try {
     const res = await fetch(`${baseUrl}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
       body: JSON.stringify(body),
       signal: controller.signal,
     });

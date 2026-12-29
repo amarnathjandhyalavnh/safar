@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { Block } from '../types';
 import { formatMonthDay } from '../utils/dates';
+import { PriorityMark } from './PriorityMark';
 
 interface BacklogViewProps {
   items: Block[];
@@ -47,7 +48,11 @@ export function BacklogView({
     () =>
       items
         .filter((b) => b.type === 'todo' && !b.checked)
-        .sort((a, b) => a.order - b.order),
+        .sort(
+          (a, b) =>
+            Number(Boolean(b.isPriority)) - Number(Boolean(a.isPriority)) ||
+            a.order - b.order
+        ),
     [items]
   );
 
@@ -76,8 +81,8 @@ export function BacklogView({
   };
 
   return (
-    <div className="h-full overflow-y-auto px-5 sm:px-10 py-8">
-      <div className="max-w-3xl mx-auto space-y-6">
+    <div className="@container h-full overflow-y-auto ambient-canvas-grid px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+      <div className="max-w-6xl mx-auto space-y-6 pb-24">
         {/* Header */}
         <header className="space-y-2">
           <div className="flex items-center gap-2 text-[12px] font-medium" style={{ color: 'var(--accent-ink)' }}>
@@ -226,7 +231,7 @@ export function BacklogView({
             </p>
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="grid grid-cols-1 @min-[900px]:grid-cols-2 gap-3">
             {filteredItems.map((item) => {
               const isMissed = Boolean(item.carriedFromDate);
               const originLabel = isMissed && item.carriedFromDate
@@ -238,11 +243,17 @@ export function BacklogView({
               return (
                 <div
                   key={item.id}
-                  className="group rounded-xl border px-4 py-3.5 flex flex-col sm:flex-row sm:items-center gap-3 transition-colors"
-                  style={{
-                    backgroundColor: 'var(--surface)',
-                    borderColor: isMissed ? 'var(--accent-border)' : 'var(--hairline)',
-                  }}
+                  className={`group rounded-[22px] border px-4 py-3.5 flex flex-col sm:flex-row sm:items-center gap-3 transition-colors ${
+                    item.isPriority ? 'priority-task-card' : ''
+                  }`}
+                  style={
+                    item.isPriority
+                      ? undefined
+                      : {
+                          backgroundColor: 'var(--surface)',
+                          borderColor: isMissed ? 'var(--accent-border)' : 'var(--hairline)',
+                        }
+                  }
                 >
                   <div className="flex-1 min-w-0 space-y-1">
                     <input
@@ -251,10 +262,21 @@ export function BacklogView({
                       onChange={(e) => onUpdateContent(item.id, e.target.value)}
                       placeholder="Untitled task"
                       aria-label="Edit someday task"
-                      className="w-full bg-transparent text-[14.5px] font-medium outline-none placeholder:text-[var(--ink-muted)]"
-                      style={{ color: 'var(--ink-strong)' }}
+                      className={`w-full bg-transparent text-[14.5px] outline-none placeholder:text-[var(--ink-muted)] ${
+                        item.isPriority ? 'priority-task-text' : 'font-medium'
+                      }`}
+                      style={item.isPriority ? undefined : { color: 'var(--ink-strong)' }}
                     />
-                    <div className="flex items-center gap-2 text-[11.5px] font-mono-tabular">
+                    <div className="flex flex-wrap items-center gap-2 text-[11.5px] font-mono-tabular">
+                      {item.isPriority && (
+                        <span
+                          className="inline-flex items-center gap-1 font-semibold"
+                          style={{ color: '#8B5CF6' }}
+                        >
+                          <PriorityMark className="w-3.5 h-3.5" />
+                          Priority
+                        </span>
+                      )}
                       <span
                         style={{
                           color: isMissed ? 'var(--saffron)' : 'var(--ink-muted)',
@@ -267,6 +289,7 @@ export function BacklogView({
 
                   {/* Crisp action buttons: Push to Today, Tomorrow, or Delete */}
                   <div className="flex items-center gap-1.5 shrink-0">
+
                     <button
                       type="button"
                       onClick={() => onPushToDay(item.id, 'today')}

@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  CheckCircle2,
   Clock,
   FileText,
   Image as ImageIcon,
+  Inbox,
+  Lock,
   Plus,
   Smile,
   Upload,
@@ -16,15 +19,19 @@ import {
   CalloutTone,
   CoverPreset,
   DailyQuote,
+  DailyStatEntry,
   DropPosition,
   Page,
   PageIconName,
   PageViewMode,
   SlashMenuState,
+  StreakState,
 } from '../types';
 import {
+  formatCompletionTime,
   formatDailySubtitle,
   formatDailyTitle,
+  formatTimeRange,
   isPastDate,
 } from '../utils/dates';
 import { compressCoverImage } from '../utils/coverImage';
@@ -38,6 +45,12 @@ import {
 import { BlockItem } from './BlockItem';
 import { DailyQuoteBanner } from './DailyQuoteBanner';
 import { HourlyTimeline } from './HourlyTimeline';
+import {
+  CompactCompanionRail,
+  LeftAmbientRail,
+  RightAmbientRail,
+  TabletMobileSummaryGrid,
+} from './AmbientSideRails';
 
 interface PageViewProps {
   page: Page;
@@ -46,6 +59,9 @@ interface PageViewProps {
   todayPageId: string | null;
   tomorrowPageId: string | null;
   allBlocks: Block[];
+  dailyHistory?: Record<string, DailyStatEntry>;
+  backlogItems?: Block[];
+  streak?: StreakState;
   compact?: boolean;
   dailyQuote?: DailyQuote | null;
   quoteLoading?: boolean;
@@ -102,12 +118,19 @@ interface PageViewProps {
   onMoveToPage: (blockId: string, targetPageId: string) => void;
   backlogPageId?: string | null;
   onMoveToBacklog?: (blockId: string) => void;
+  onTogglePriority?: (blockId: string) => void;
+  onNotifyTaskCreated?: (blockId: string) => boolean | void;
   onMoveUnfinishedToTomorrow: (pageId: string) => void;
+  onMoveUnfinishedToBacklog?: (pageId: string) => void;
   onFocusAdjacent: (blockId: string, direction: 'prev' | 'next') => void;
   slashMenu: SlashMenuState | null;
   onOpenSlashMenu: (state: SlashMenuState) => void;
   onCloseSlashMenu: () => void;
   onSlashKeyDown: (e: React.KeyboardEvent) => boolean;
+  onNotify?: (message: string) => void;
+  onOpenCompleted?: () => void;
+  onOpenBacklog?: () => void;
+  onOpenToday?: () => void;
 }
 
 export function PageView({
@@ -117,6 +140,9 @@ export function PageView({
   todayPageId,
   tomorrowPageId,
   allBlocks,
+  dailyHistory = {},
+  backlogItems = [],
+  streak,
   compact = false,
   dailyQuote = null,
   quoteLoading = false,
@@ -153,12 +179,19 @@ export function PageView({
   onMoveToPage,
   backlogPageId = null,
   onMoveToBacklog,
+  onTogglePriority,
+  onNotifyTaskCreated,
   onMoveUnfinishedToTomorrow,
+  onMoveUnfinishedToBacklog,
   onFocusAdjacent,
   slashMenu,
   onOpenSlashMenu,
   onCloseSlashMenu,
   onSlashKeyDown,
+  onNotify,
+  onOpenCompleted,
+  onOpenBacklog,
+  onOpenToday,
 }: PageViewProps) {
   const [viewMode, setViewMode] = useState<PageViewMode>('document');
   const [coverPickerOpen, setCoverPickerOpen] = useState(false);
@@ -217,7 +250,7 @@ export function PageView({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [coverPickerOpen, iconPickerOpen]);
 
-  const rootBlocks = getChildren(allBlocks, page.id, null);
+  const allRootBlocks = getChildren(allBlocks, page.id, null);
   const stats = computePageStats(allBlocks, page.id);
   const unfinishedCount = stats.totalTodos - stats.completedTodos;
 
@@ -225,16 +258,41 @@ export function PageView({
   const isTodayPage = isDaily && page.dateKey === todayKey;
   const isTomorrowPage = isDaily && page.dateKey === tomorrowKey;
   const isPastDaily = isDaily && isPastDate(page.dateKey!, todayKey);
+  const showAmbientRails = !compact && isDaily && Boolean(page.dateKey);
+
+  // Active root blocks shown in Notes editor (on past days, non-todo notes stay read-only while leftover todos get their own section)
+  const rootBlocks = allRootBlocks.filter((b) =>
+    isPastDaily ? b.type !== 'todo' : !(b.type === 'todo' && b.checked)
+  );
+  const pastLeftoverTodos = isPastDaily
+    ? allBlocks
+        .filter((b) => b.pageId === page.id && b.type === 'todo' && !b.checked)
+        .sort((a, b) => a.order - b.order)
+    : [];
+  const pastCompletedTodos = isPastDaily
+    ? allBlocks
+        .filter(
+          (b) =>
+            b.type === 'todo' &&
+            Boolean(b.checked) &&
+            (b.pageId === page.id || b.completedDateKey === page.dateKey)
+        )
+        .sort((a, b) => (b.completedAt ?? b.createdAt) - (a.completedAt ?? a.createdAt))
+    : [];
 
   const displayTitle = isDaily
     ? formatDailyTitle(page.dateKey!, todayKey)
     : page.title;
 
   const isPageDropTarget =
-    dropTarget?.kind === 'page' && dropTarget.pageId === page.id;
+    !isPastDaily && dropTarget?.kind === 'page' && dropTarget.pageId === page.id;
 
   const handleCanvasDragOver = (e: React.DragEvent) => {
     if (!draggingBlockId) return;
+    if (isPastDaily) {
+      e.dataTransfer.dropEffect = 'none';
+      return;
+    }
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     onHoverDropTarget({ kind: 'page', pageId: page.id });
@@ -242,6 +300,11 @@ export function PageView({
 
   const handleCanvasDrop = (e: React.DragEvent) => {
     e.preventDefault();
+    if (isPastDaily) {
+      onDragEndBlock();
+      onNotify?.('Past days are locked — plan tasks on Today or an upcoming day.');
+      return;
+    }
     const sourceId =
       draggingBlockId ||
       e.dataTransfer.getData('application/x-daystack-block') ||
@@ -255,6 +318,7 @@ export function PageView({
   };
 
   const handleBottomCanvasClick = () => {
+    if (isPastDaily) return;
     const last = rootBlocks[rootBlocks.length - 1];
     if (last && last.content === '' && last.type !== 'divider') {
       return;
@@ -269,7 +333,9 @@ export function PageView({
 
   return (
     <div
-      className="h-full overflow-y-auto transition-colors duration-150"
+      className={`@container h-full overflow-y-auto transition-colors duration-150 ${
+        showAmbientRails ? 'ambient-canvas-grid' : ''
+      }`}
       style={{
         backgroundColor: isPageDropTarget ? 'var(--accent-soft)' : 'var(--canvas)',
       }}
@@ -418,16 +484,46 @@ export function PageView({
         </div>
       )}
 
-      {/* Document measure */}
+      {/* Adaptive container-query layout: 3-col PC, 2-col Laptop, 1-col+Bento Tablet/Mobile */}
       <div
-        className={`mx-auto w-full ${
-          compact
-            ? 'max-w-[680px] px-5 sm:px-7 pt-6 pb-32'
-            : 'max-w-[800px] px-5 sm:px-10 md:px-12 pt-8 pb-36'
-        }`}
+        className={
+          showAmbientRails
+            ? 'w-full px-4 sm:px-6 pt-5 sm:pt-6 pb-24 sm:pb-16 grid grid-cols-1 @min-[820px]:grid-cols-[minmax(0,1fr)_268px] @min-[1080px]:grid-cols-[260px_minmax(0,1fr)_260px] @min-[1280px]:grid-cols-[284px_minmax(0,1fr)_284px] @min-[1460px]:grid-cols-[312px_minmax(0,1fr)_312px] gap-5 @min-[1280px]:gap-6 items-start'
+            : ''
+        }
       >
+        {showAmbientRails && page.dateKey && (
+          <LeftAmbientRail
+            dateKey={page.dateKey}
+            isTodayPage={isTodayPage}
+            isPastDaily={isPastDaily}
+            stats={stats}
+            dailyHistory={dailyHistory}
+            streak={streak}
+          />
+        )}
+        <div
+          className={
+            showAmbientRails
+              ? 'min-w-0 w-full sm:pl-11 sm:pr-7 @min-[820px]:rounded-2xl @min-[820px]:border @min-[820px]:py-6 @min-[820px]:pb-10'
+              : `mx-auto w-full ${
+                  compact
+                    ? 'max-w-[680px] px-4 sm:px-7 sm:pl-11 pt-6 pb-32'
+                    : 'max-w-[920px] px-4 sm:px-10 sm:pl-14 pt-8 pb-36'
+                }`
+          }
+          style={
+            showAmbientRails
+              ? {
+                  backgroundColor: 'var(--canvas)',
+                  borderColor: 'var(--hairline)',
+                }
+              : undefined
+          }
+        >
         <div className="group/header">
           {/* Hover controls above title */}
+          {!isPastDaily && (
           <div className="flex items-center gap-1.5 mb-2 min-h-[24px] opacity-80 hover:opacity-100 group-hover/header:opacity-100 transition-opacity duration-150">
             <div className="relative" ref={iconPickerRef}>
               <button
@@ -550,9 +646,10 @@ export function PageView({
               </div>
             )}
           </div>
+          )}
 
           {/* Page title row */}
-          <div className="flex items-center gap-3 pl-10">
+          <div className="flex items-center gap-3">
             {page.icon && (
               <div
                 className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 border"
@@ -568,7 +665,7 @@ export function PageView({
             {isDaily ? (
               <h1
                 className={`font-display font-bold tracking-[-0.025em] ${
-                  compact ? 'text-[28px]' : 'text-[34px] sm:text-[38px]'
+                  compact ? 'text-[26px] sm:text-[28px]' : 'text-[30px] sm:text-[36px]'
                 } leading-[1.15]`}
                 style={{ color: 'var(--ink-strong)' }}
               >
@@ -581,7 +678,7 @@ export function PageView({
                 onChange={(e) => onUpdatePageTitle(e.target.value)}
                 placeholder="Untitled"
                 className={`w-full font-display font-bold tracking-[-0.025em] bg-transparent border-0 outline-none focus-visible:outline-none p-0 placeholder:text-[var(--ink-muted)] ${
-                  compact ? 'text-[28px]' : 'text-[34px] sm:text-[38px]'
+                  compact ? 'text-[26px] sm:text-[28px]' : 'text-[30px] sm:text-[36px]'
                 } leading-[1.15]`}
                 style={{ color: 'var(--ink-strong)' }}
               />
@@ -590,7 +687,7 @@ export function PageView({
 
           {/* Quiet unboxed metadata + Document/Hourly toggle + bulk move button */}
           <div
-            className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 mt-3 pl-10 pb-4"
+            className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 mt-3 pb-4"
             style={{ borderBottom: '1px solid var(--hairline)' }}
           >
             <div
@@ -690,7 +787,7 @@ export function PageView({
 
           {/* Hairline progress indicator */}
           {stats.totalTodos > 0 && (
-            <div className="ml-10 h-[2px] overflow-hidden" style={{ backgroundColor: 'var(--hairline)' }}>
+            <div className="h-[2px] w-full overflow-hidden" style={{ backgroundColor: 'var(--hairline)' }}>
               <div
                 className="h-full transition-[width] duration-300 ease-out"
                 style={{ width: `${completionPercent}%`, backgroundColor: 'var(--accent)' }}
@@ -698,6 +795,50 @@ export function PageView({
             </div>
           )}
         </div>
+
+        {/* Past-day Read-only Lock Notice */}
+        {isPastDaily && (
+          <div
+            className="mt-5 rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+            style={{
+              backgroundColor: 'var(--surface-subtle)',
+              borderColor: 'var(--hairline-strong)',
+            }}
+            role="status"
+          >
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <Lock
+                className="w-4 h-4 mt-0.5 shrink-0"
+                style={{ color: 'var(--ink-secondary)' }}
+              />
+              <div className="min-w-0 space-y-0.5">
+                <div
+                  className="text-[13px] font-semibold"
+                  style={{ color: 'var(--ink-strong)' }}
+                >
+                  Past day · Read-only history
+                </div>
+                <p
+                  className="text-[12.5px] leading-relaxed"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  This day has ended. You can review completed and planned tasks, but new tasks can only be planned on Today or upcoming days.
+                </p>
+              </div>
+            </div>
+            {onOpenToday && (
+              <button
+                type="button"
+                onClick={onOpenToday}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium text-white shrink-0 whitespace-nowrap transition-opacity hover:opacity-90"
+                style={{ backgroundColor: 'var(--accent)' }}
+              >
+                <span>Plan Today</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Daily Swami Vivekananda Quote Banner on Today's page */}
         {isTodayPage && onRefreshQuote && (
@@ -722,32 +863,286 @@ export function PageView({
             onAddScheduledTask={onAddScheduledTask}
             onDeleteBlock={(id) => onDelete(id)}
             onStartTimer={onStartTimer}
+            onTogglePriority={isPastDaily ? undefined : onTogglePriority}
+            onNotify={onNotify}
+            readOnly={isPastDaily}
           />
-        ) : (
-          <>
-            <div className="mt-5 space-y-0.5">
-              {rootBlocks.length === 0 ? (
-                <div className="pl-10 py-10">
-                  <p className="text-[14px]" style={{ color: 'var(--ink-secondary)' }}>
-                    {isTomorrowPage
-                      ? 'Stack tomorrow’s priorities here, or drag tasks over from Today.'
-                      : isPastDaily
-                      ? 'No completed items recorded for this day.'
-                      : 'This page is empty. Start writing or type / for block commands.'}
-                  </p>
+        ) : isPastDaily ? (
+          <div className="mt-5 space-y-6">
+            {/* Exception leftover unfinished tasks -> Someday Backlog */}
+            {pastLeftoverTodos.length > 0 && (
+              <section
+                className="rounded-xl border p-4 space-y-3"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  borderColor: 'var(--saffron-border)',
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <h2
+                      className="text-[13.5px] font-semibold"
+                      style={{ color: 'var(--ink-strong)' }}
+                    >
+                      Leftover unfinished tasks ({pastLeftoverTodos.length})
+                    </h2>
+                    <p
+                      className="text-[12px] mt-0.5"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
+                      These tasks remained when the day ended. Send them to Someday Backlog to revisit them later.
+                    </p>
+                  </div>
+                  {onMoveUnfinishedToBacklog && (
+                    <button
+                      type="button"
+                      onClick={() => onMoveUnfinishedToBacklog(page.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium text-white shrink-0 whitespace-nowrap transition-opacity hover:opacity-90"
+                      style={{ backgroundColor: 'var(--accent)' }}
+                    >
+                      <Inbox className="w-3.5 h-3.5" />
+                      <span>Move all to Someday Backlog</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-col">
+                  {pastLeftoverTodos.map((task, idx) => {
+                    const slot = task.startTime
+                      ? formatTimeRange(task.startTime, task.endTime)
+                      : '';
+                    const hasDivider = idx < pastLeftoverTodos.length - 1;
+                    return (
+                      <div
+                        key={task.id}
+                        className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 ${
+                          idx > 0 ? 'pt-2.5' : ''
+                        } ${hasDivider ? 'pb-2.5 border-b' : ''}`}
+                        style={hasDivider ? { borderColor: 'var(--hairline)' } : undefined}
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div
+                            className="text-[13.5px] font-medium break-words"
+                            style={{ color: 'var(--ink-strong)' }}
+                          >
+                            {task.content || 'Untitled task'}
+                          </div>
+                          {slot && (
+                            <div
+                              className="text-[11.5px] font-mono-tabular"
+                              style={{ color: 'var(--ink-muted)' }}
+                            >
+                              Planned {slot}
+                            </div>
+                          )}
+                        </div>
+                        {onMoveToBacklog && (
+                          <button
+                            type="button"
+                            onClick={() => onMoveToBacklog(task.id)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[12px] font-medium shrink-0 whitespace-nowrap transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{
+                              borderColor: 'var(--hairline-strong)',
+                              backgroundColor: 'var(--surface-subtle)',
+                              color: 'var(--ink-strong)',
+                            }}
+                          >
+                            <Inbox className="w-3.5 h-3.5" style={{ color: 'var(--accent-ink)' }} />
+                            <span>Send to Backlog</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* Completed tasks history for this past day */}
+            <section
+              className="rounded-xl border p-4 space-y-3"
+              style={{
+                backgroundColor: 'var(--surface)',
+                borderColor: 'var(--hairline)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div
+                  className="flex items-center gap-1.5 text-[13px] font-semibold"
+                  style={{ color: 'var(--ink-strong)' }}
+                >
+                  <CheckCircle2
+                    className="w-4 h-4 shrink-0"
+                    style={{ color: 'var(--emerald-ink)' }}
+                  />
+                  <span>Completed on this day ({pastCompletedTodos.length})</span>
+                </div>
+                {pastCompletedTodos.length > 0 && onOpenCompleted && (
                   <button
                     type="button"
-                    onClick={() => onAddAfter(page.id, null, 'todo', '')}
-                    className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[13px] font-medium transition-colors"
-                    style={{
-                      backgroundColor: 'var(--surface-subtle)',
-                      border: '1px solid var(--hairline)',
-                      color: 'var(--ink-strong)',
-                    }}
+                    onClick={onOpenCompleted}
+                    className="inline-flex items-center gap-1 text-[12px] font-medium whitespace-nowrap hover:opacity-80"
+                    style={{ color: 'var(--accent-ink)' }}
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    Add first task
+                    <span>Open archive</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
                   </button>
+                )}
+              </div>
+
+              {pastCompletedTodos.length === 0 ? (
+                <p
+                  className="text-[13px] leading-relaxed"
+                  style={{ color: 'var(--ink-muted)' }}
+                >
+                  No completed tasks recorded for this day.
+                </p>
+              ) : (
+                <div className="flex flex-col">
+                  {pastCompletedTodos.map((task, idx) => {
+                    const finishedTime = formatCompletionTime(task.completedAt);
+                    const slot = task.startTime
+                      ? formatTimeRange(task.startTime, task.endTime)
+                      : '';
+                    const hasDivider = idx < pastCompletedTodos.length - 1;
+                    return (
+                      <div
+                        key={task.id}
+                        className={`flex items-start justify-between gap-3 ${
+                          idx > 0 ? 'pt-2.5' : ''
+                        } ${hasDivider ? 'pb-2.5 border-b' : ''}`}
+                        style={hasDivider ? { borderColor: 'var(--hairline)' } : undefined}
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div
+                            className="text-[13.5px] leading-snug break-words"
+                            style={{ color: 'var(--ink-strong)' }}
+                          >
+                            {task.content || 'Untitled task'}
+                          </div>
+                          {slot && (
+                            <div
+                              className="text-[11.5px] font-mono-tabular"
+                              style={{ color: 'var(--ink-muted)' }}
+                            >
+                              Slot {slot}
+                            </div>
+                          )}
+                        </div>
+                        <span
+                          className="text-[11.5px] font-mono-tabular whitespace-nowrap shrink-0 mt-0.5"
+                          style={{ color: 'var(--emerald-ink)' }}
+                        >
+                          {finishedTime || 'Done'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Read-only notes/headings/callouts if the day had any */}
+            {rootBlocks.length > 0 && (
+              <section className="space-y-1">
+                <div
+                  className="text-[12px] font-medium mb-2"
+                  style={{ color: 'var(--ink-muted)' }}
+                >
+                  Notes from this day
+                </div>
+                <div className="sm:-ml-[42px] space-y-0.5">
+                  {rootBlocks.map((block) => (
+                    <BlockItem
+                      key={block.id}
+                      block={block}
+                      allBlocks={allBlocks}
+                      depth={0}
+                      pageId={page.id}
+                      todayPageId={todayPageId}
+                      tomorrowPageId={tomorrowPageId}
+                      backlogPageId={backlogPageId}
+                      isTodayPage={false}
+                      isTomorrowPage={false}
+                      readOnly
+                      focusBlockId={null}
+                      highlightBlockId={highlightBlockId}
+                      onClearFocus={onClearFocus}
+                      draggingBlockId={null}
+                      dropTarget={null}
+                      onDragStartBlock={onDragStartBlock}
+                      onDragEndBlock={onDragEndBlock}
+                      onHoverDropTarget={onHoverDropTarget}
+                      onDropBlock={onDropBlock}
+                      onUpdateContent={onUpdateContent}
+                      onUpdateSchedule={onUpdateSchedule}
+                      onStartTimer={onStartTimer}
+                      onToggleCheck={onToggleCheck}
+                      onToggleCollapse={onToggleCollapse}
+                      onConvertType={onConvertType}
+                      onSetCalloutTone={onSetCalloutTone}
+                      onAddAfter={onAddAfter}
+                      onDelete={onDelete}
+                      onDuplicate={onDuplicate}
+                      onIndent={onIndent}
+                      onOutdent={onOutdent}
+                      onReorderByDelta={onReorderByDelta}
+                      onMoveToPage={onMoveToPage}
+                      onMoveToBacklog={onMoveToBacklog}
+                      onFocusAdjacent={onFocusAdjacent}
+                      slashMenu={null}
+                      onOpenSlashMenu={onOpenSlashMenu}
+                      onCloseSlashMenu={onCloseSlashMenu}
+                      onSlashKeyDown={onSlashKeyDown}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className={`mt-5 space-y-0.5 ${rootBlocks.length > 0 ? 'sm:-ml-[42px]' : ''}`}>
+              {rootBlocks.length === 0 ? (
+                <div className="py-8 sm:py-10">
+                  <p className="text-[14px]" style={{ color: 'var(--ink-secondary)' }}>
+                    {stats.completedTodos > 0 && unfinishedCount === 0
+                      ? isTodayPage
+                        ? `All ${stats.completedTodos} task${stats.completedTodos === 1 ? '' : 's'} completed for today — nicely done.`
+                        : `All ${stats.completedTodos} task${stats.completedTodos === 1 ? '' : 's'} completed on this day.`
+                      : isTomorrowPage
+                      ? 'Stack tomorrow’s priorities here, or drag tasks over from Today.'
+                      : 'This page is empty. Start writing or type / for block commands.'}
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onAddAfter(page.id, null, 'todo', '')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[13px] font-medium transition-colors"
+                      style={{
+                        backgroundColor: 'var(--surface-subtle)',
+                        border: '1px solid var(--hairline)',
+                        color: 'var(--ink-strong)',
+                      }}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {stats.completedTodos > 0 ? 'Add another task' : 'Add first task'}
+                    </button>
+                    {stats.completedTodos > 0 && onOpenCompleted && (
+                      <button
+                        type="button"
+                        onClick={onOpenCompleted}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[13px] font-medium transition-colors"
+                        style={{
+                          backgroundColor: 'var(--emerald-soft)',
+                          color: 'var(--emerald-ink)',
+                        }}
+                      >
+                        <span>View completed</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 rootBlocks.map((block) => (
@@ -786,6 +1181,8 @@ export function PageView({
                     onReorderByDelta={onReorderByDelta}
                     onMoveToPage={onMoveToPage}
                     onMoveToBacklog={onMoveToBacklog}
+                    onTogglePriority={onTogglePriority}
+                    onNotifyTaskCreated={onNotifyTaskCreated}
                     onFocusAdjacent={onFocusAdjacent}
                     slashMenu={slashMenu}
                     onOpenSlashMenu={onOpenSlashMenu}
@@ -797,19 +1194,18 @@ export function PageView({
             </div>
 
             {rootBlocks.length > 0 && (
-              <div className="pl-10 mt-2">
+              <div className="mt-4">
                 <button
                   type="button"
                   onClick={handleBottomCanvasClick}
-                  className="w-full flex items-center gap-2 py-2 text-left text-[13.5px] transition-colors rounded-md hover:opacity-80"
+                  className="inline-flex items-center gap-2 px-2.5 py-1.5 text-left text-[13.5px] transition-colors rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
                   style={{ color: 'var(--ink-muted)' }}
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Add task</span>
                 </button>
                 <div
-                  onClick={handleBottomCanvasClick}
-                  className="h-24 w-full cursor-text rounded-md transition-colors"
+                  className="h-16 sm:h-24 w-full rounded-md transition-colors"
                   style={{
                     border: isPageDropTarget ? '1px dashed var(--accent)' : 'none',
                     backgroundColor: isPageDropTarget ? 'var(--accent-soft)' : 'transparent',
@@ -819,6 +1215,78 @@ export function PageView({
               </div>
             )}
           </>
+        )}
+
+        {/* Bento summary grid below main workspace on tablet & mobile (< 820px container) */}
+        {showAmbientRails && page.dateKey && (
+          <TabletMobileSummaryGrid
+            pageId={page.id}
+            dateKey={page.dateKey}
+            isTodayPage={isTodayPage}
+            isPastDaily={isPastDaily}
+            leftoverCount={pastLeftoverTodos.length}
+            stats={stats}
+            blocks={allBlocks}
+            dailyHistory={dailyHistory}
+            backlogItems={backlogItems}
+            streak={streak}
+            onStartTimer={onStartTimer}
+            onOpenHourly={() => setViewMode('hourly')}
+            onOpenCompleted={onOpenCompleted}
+            onOpenBacklog={onOpenBacklog}
+            onMoveLeftoverToBacklog={
+              onMoveUnfinishedToBacklog
+                ? () => onMoveUnfinishedToBacklog(page.id)
+                : undefined
+            }
+          />
+        )}
+        </div>
+
+        {/* Unified companion right rail on laptop / medium widths (820px–1079px container) */}
+        {showAmbientRails && page.dateKey && (
+          <CompactCompanionRail
+            pageId={page.id}
+            dateKey={page.dateKey}
+            isTodayPage={isTodayPage}
+            isPastDaily={isPastDaily}
+            leftoverCount={pastLeftoverTodos.length}
+            stats={stats}
+            blocks={allBlocks}
+            dailyHistory={dailyHistory}
+            backlogItems={backlogItems}
+            streak={streak}
+            onStartTimer={onStartTimer}
+            onOpenHourly={() => setViewMode('hourly')}
+            onOpenCompleted={onOpenCompleted}
+            onOpenBacklog={onOpenBacklog}
+            onMoveLeftoverToBacklog={
+              onMoveUnfinishedToBacklog
+                ? () => onMoveUnfinishedToBacklog(page.id)
+                : undefined
+            }
+          />
+        )}
+
+        {/* Dedicated right rail on wide desktop (>= 1080px container) */}
+        {showAmbientRails && (
+          <RightAmbientRail
+            pageId={page.id}
+            isTodayPage={isTodayPage}
+            isPastDaily={isPastDaily}
+            leftoverCount={pastLeftoverTodos.length}
+            blocks={allBlocks}
+            backlogItems={backlogItems}
+            onStartTimer={onStartTimer}
+            onOpenHourly={() => setViewMode('hourly')}
+            onOpenCompleted={onOpenCompleted}
+            onOpenBacklog={onOpenBacklog}
+            onMoveLeftoverToBacklog={
+              onMoveUnfinishedToBacklog
+                ? () => onMoveUnfinishedToBacklog(page.id)
+                : undefined
+            }
+          />
         )}
       </div>
     </div>

@@ -7,6 +7,7 @@ import {
   X,
 } from 'lucide-react';
 import { Block } from '../types';
+import { PriorityMark } from './PriorityMark';
 import {
   formatCountdown,
   formatHourLabel,
@@ -14,6 +15,8 @@ import {
   formatTimeRange,
   getCurrentMinutesNow,
   getDurationMinutes,
+  getNextValidSlotMinutes,
+  isPastTimeToday,
   minutesToTimeStr,
   parseTimeToMinutes,
 } from '../utils/dates';
@@ -40,6 +43,9 @@ interface HourlyTimelineProps {
   ) => void;
   onDeleteBlock: (blockId: string) => void;
   onStartTimer: (block: Block) => void;
+  onTogglePriority?: (blockId: string) => void;
+  onNotify?: (message: string) => void;
+  readOnly?: boolean;
 }
 
 const START_HOUR = 6;
@@ -57,6 +63,9 @@ export function HourlyTimeline({
   onAddScheduledTask,
   onDeleteBlock,
   onStartTimer,
+  onTogglePriority,
+  onNotify,
+  readOnly = false,
 }: HourlyTimelineProps) {
   const [nowMins, setNowMins] = useState(() => getCurrentMinutesNow());
   const [addingHour, setAddingHour] = useState<number | null>(null);
@@ -68,10 +77,18 @@ export function HourlyTimeline({
   const [editStart, setEditStart] = useState('08:00');
   const [editEnd, setEditEnd] = useState('09:00');
   const [editWheelField, setEditWheelField] = useState<'start' | 'end'>('start');
+  const [completingIds, setCompletingIds] = useState<Set<string>>(() => new Set());
+  const completeTimersRef = React.useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     const t = window.setInterval(() => setNowMins(getCurrentMinutesNow()), 15000);
-    return () => window.clearInterval(t);
+    return () => {
+      window.clearInterval(t);
+      for (const timer of completeTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      completeTimersRef.current.clear();
+    };
   }, []);
 
   const pageTodos = useMemo(
@@ -82,7 +99,7 @@ export function HourlyTimeline({
   const scheduledBlocks = useMemo(
     () =>
       pageTodos
-        .filter((b) => parseTimeToMinutes(b.startTime) !== null)
+        .filter((b) => !b.checked && parseTimeToMinutes(b.startTime) !== null)
         .sort(
           (a, b) =>
             (parseTimeToMinutes(a.startTime) ?? 0) -
@@ -92,7 +109,14 @@ export function HourlyTimeline({
   );
 
   const unscheduledBlocks = useMemo(
-    () => pageTodos.filter((b) => parseTimeToMinutes(b.startTime) === null && !b.checked),
+    () =>
+      pageTodos
+        .filter((b) => parseTimeToMinutes(b.startTime) === null && !b.checked)
+        .sort(
+          (a, b) =>
+            Number(Boolean(b.isPriority)) - Number(Boolean(a.isPriority)) ||
+            a.order - b.order
+        ),
     [pageTodos]
   );
 
@@ -120,7 +144,60 @@ export function HourlyTimeline({
       ? ((nowMins - START_HOUR * 60) / 60) * HOUR_HEIGHT
       : null;
 
+  const nextValidSlot = isTodayPage ? getNextValidSlotMinutes(nowMins, 5) : null;
+  const isNewStartInvalid = isTodayPage && isPastTimeToday(newStart, nowMins);
+  const newTimeError = isTodayPage
+    ? nextValidSlot === null
+      ? 'No time slots left today — schedule this on Tomorrow.'
+      : isNewStartInvalid
+      ? `Past time today — choose ${formatTime12h(minutesToTimeStr(nextValidSlot))} or later.`
+      : null
+    : null;
+
+  const editingBlock = editingBlockId
+    ? scheduledBlocks.find((b) => b.id === editingBlockId) || null
+    : null;
+  const isEditStartInvalid =
+    isTodayPage &&
+    Boolean(editingBlock) &&
+    editStart !== editingBlock!.startTime &&
+    isPastTimeToday(editStart, nowMins);
+  const editTimeError = isEditStartInvalid
+    ? nextValidSlot !== null
+      ? `Past time today — choose ${formatTime12h(minutesToTimeStr(nextValidSlot))} or later.`
+      : 'That time has passed today — plan this on Tomorrow.'
+    : null;
+
   const openAddAtHour = (hour: number) => {
+    if (readOnly) {
+      onNotify?.('Past days are locked — schedule tasks on Today or an upcoming day.');
+      return;
+    }
+    if (isTodayPage) {
+      const liveNow = getCurrentMinutesNow();
+      setNowMins(liveNow);
+      const slot = getNextValidSlotMinutes(liveNow, 5);
+      if (slot === null) {
+        onNotify?.("Today's hours are over — schedule this on Tomorrow instead.");
+        return;
+      }
+      if (hour * 60 + 55 < Math.floor(liveNow)) {
+        onNotify?.(
+          `That hour has already passed today — pick ${formatTime12h(
+            minutesToTimeStr(slot)
+          )} or later.`
+        );
+        return;
+      }
+      const startMins = Math.max(hour * 60, slot);
+      setAddingHour(hour);
+      setNewTitle('');
+      setNewStart(minutesToTimeStr(startMins));
+      setNewEnd(minutesToTimeStr(Math.min(23 * 60 + 59, startMins + 60)));
+      setNewWheelField('start');
+      return;
+    }
+
     const start = `${String(hour).padStart(2, '0')}:00`;
     const end = `${String(Math.min(23, hour + 1)).padStart(2, '0')}:00`;
     setAddingHour(hour);
@@ -132,8 +209,24 @@ export function HourlyTimeline({
 
   const handleSaveNew = (e: React.FormEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     const trimmed = newTitle.trim();
     if (!trimmed) return;
+    if (isTodayPage) {
+      const liveNow = getCurrentMinutesNow();
+      setNowMins(liveNow);
+      const slot = getNextValidSlotMinutes(liveNow, 5);
+      if (slot === null) {
+        onNotify?.("Today's hours are over — schedule this on Tomorrow instead.");
+        return;
+      }
+      if (isPastTimeToday(newStart, liveNow)) {
+        onNotify?.(
+          `Past time today — choose ${formatTime12h(minutesToTimeStr(slot))} or later.`
+        );
+        return;
+      }
+    }
     const s = parseTimeToMinutes(newStart);
     const eMins = parseTimeToMinutes(newEnd);
     const finalEnd =
@@ -197,6 +290,7 @@ export function HourlyTimeline({
   }, [scheduledBlocks]);
 
   const openEdit = (b: Block) => {
+    if (readOnly) return;
     setEditingBlockId(b.id);
     setEditStart(b.startTime || '08:00');
     setEditEnd(b.endTime || '09:00');
@@ -204,6 +298,20 @@ export function HourlyTimeline({
   };
 
   const saveEdit = (blockId: string) => {
+    if (isTodayPage) {
+      const liveNow = getCurrentMinutesNow();
+      setNowMins(liveNow);
+      const orig = scheduledBlocks.find((b) => b.id === blockId);
+      if (orig && editStart !== orig.startTime && isPastTimeToday(editStart, liveNow)) {
+        const slot = getNextValidSlotMinutes(liveNow, 5);
+        onNotify?.(
+          slot !== null
+            ? `Past time today — choose ${formatTime12h(minutesToTimeStr(slot))} or later.`
+            : "Today's hours are over — plan this on Tomorrow instead."
+        );
+        return;
+      }
+    }
     const s = parseTimeToMinutes(editStart);
     const e = parseTimeToMinutes(editEnd);
     if (s !== null && e !== null && e <= s) {
@@ -215,17 +323,28 @@ export function HourlyTimeline({
   };
 
   const quickScheduleUnscheduled = (b: Block) => {
-    const suggestedStartMins = Math.max(
-      START_HOUR * 60,
-      Math.ceil(nowMins / 30) * 30
-    );
-    const start = minutesToTimeStr(Math.min(22 * 60, suggestedStartMins));
+    if (readOnly) return;
+    if (isTodayPage) {
+      const liveNow = getCurrentMinutesNow();
+      setNowMins(liveNow);
+      const slot = getNextValidSlotMinutes(liveNow, 5);
+      if (slot === null) {
+        onNotify?.("Today's hours are over — move this task to Tomorrow instead.");
+        return;
+      }
+      const start = minutesToTimeStr(slot);
+      const end = minutesToTimeStr(Math.min(23 * 60 + 59, slot + 60));
+      onUpdateSchedule(b.id, start, end);
+      return;
+    }
+    const suggestedStartMins = Math.max(START_HOUR * 60, 8 * 60);
+    const start = minutesToTimeStr(suggestedStartMins);
     const end = minutesToTimeStr(Math.min(23 * 60 + 59, suggestedStartMins + 60));
     onUpdateSchedule(b.id, start, end);
   };
 
   return (
-    <div className="ml-10 mt-5 space-y-5">
+    <div className="mt-5 space-y-5">
       {/* Live "Now" focus highlight when inside an active hourly block */}
       {activeNowBlock && (
         <div
@@ -278,25 +397,42 @@ export function HourlyTimeline({
       {/* Quick schedule form header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-[12.5px]" style={{ color: 'var(--ink-secondary)' }}>
-          Click any hour to block time (e.g. 8:00 AM – 10:00 AM Gym)
+          {readOnly
+            ? 'Past day schedule (read-only history)'
+            : 'Click any hour to block time (e.g. 8:00 AM – 10:00 AM Gym)'}
         </div>
-        <button
-          type="button"
-          onClick={() => openAddAtHour(Math.max(START_HOUR, Math.min(END_HOUR - 1, Math.floor(nowMins / 60))))}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors whitespace-nowrap"
-          style={{
-            color: 'var(--ink-strong)',
-            backgroundColor: 'var(--surface-subtle)',
-            border: '1px solid var(--hairline)',
-          }}
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>Add time block</span>
-        </button>
+        {!readOnly && (
+          <button
+            type="button"
+            onClick={() => {
+              if (isTodayPage) {
+                const liveNow = getCurrentMinutesNow();
+                setNowMins(liveNow);
+                const slot = getNextValidSlotMinutes(liveNow, 5);
+                if (slot === null) {
+                  onNotify?.("Today's hours are over — schedule this on Tomorrow instead.");
+                  return;
+                }
+                openAddAtHour(Math.max(START_HOUR, Math.min(END_HOUR, Math.floor(slot / 60))));
+              } else {
+                openAddAtHour(Math.max(START_HOUR, Math.min(END_HOUR - 1, Math.floor(nowMins / 60))));
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors whitespace-nowrap"
+            style={{
+              color: 'var(--ink-strong)',
+              backgroundColor: 'var(--surface-subtle)',
+              border: '1px solid var(--hairline)',
+            }}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add time block</span>
+          </button>
+        )}
       </div>
 
       {/* Inline add form */}
-      {addingHour !== null && (
+      {!readOnly && addingHour !== null && (
         <form
           onSubmit={handleSaveNew}
           className="rounded-xl p-3.5 border space-y-3 animate-popover"
@@ -394,13 +530,28 @@ export function HourlyTimeline({
               </button>
               <button
                 type="submit"
-                className="px-3 py-1 rounded-md text-[12px] font-medium text-white"
+                disabled={Boolean(newTimeError)}
+                className="px-3 py-1 rounded-md text-[12px] font-medium text-white disabled:opacity-45 disabled:cursor-not-allowed"
                 style={{ backgroundColor: 'var(--accent)' }}
               >
                 Schedule
               </button>
             </div>
           </div>
+
+          {newTimeError && (
+            <p
+              className="text-[11.5px] rounded-md px-2.5 py-1.5"
+              style={{
+                color: 'var(--rose-ink)',
+                backgroundColor: 'rgba(229, 72, 77, 0.08)',
+                border: '1px solid rgba(229, 72, 77, 0.25)',
+              }}
+              role="alert"
+            >
+              {newTimeError}
+            </p>
+          )}
 
           <div className="flex justify-center pt-1">
             <TimeWheel
@@ -434,40 +585,61 @@ export function HourlyTimeline({
         }}
       >
         {/* Hour rows */}
-        {hours.map((hour, idx) => (
-          <div
-            key={hour}
-            style={{
-              position: 'absolute',
-              top: idx * HOUR_HEIGHT,
-              left: 0,
-              right: 0,
-              height: HOUR_HEIGHT,
-              borderTop: idx === 0 ? 'none' : '1px solid var(--hairline)',
-            }}
-            className="flex group/hour"
-          >
+        {hours.map((hour, idx) => {
+          const isHourPast =
+            readOnly ||
+            (isTodayPage && (nextValidSlot === null || hour * 60 + 55 < Math.floor(nowMins)));
+          return (
             <div
-              className="w-[62px] sm:w-[70px] shrink-0 pr-3 pt-1.5 text-right font-mono-tabular text-[11px] select-none"
-              style={{ color: 'var(--ink-muted)' }}
+              key={hour}
+              style={{
+                position: 'absolute',
+                top: idx * HOUR_HEIGHT,
+                left: 0,
+                right: 0,
+                height: HOUR_HEIGHT,
+                borderTop: idx === 0 ? 'none' : '1px solid var(--hairline)',
+              }}
+              className={`flex group/hour ${isHourPast && !readOnly ? 'opacity-50' : ''}`}
             >
-              {formatHourLabel(hour)}
-            </div>
-            <button
-              type="button"
-              onClick={() => openAddAtHour(hour)}
-              aria-label={`Schedule task at ${formatHourLabel(hour)}`}
-              className="flex-1 text-left px-3 transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.025]"
-            >
-              <span
-                className="opacity-0 group-hover/hour:opacity-100 text-[11.5px] transition-opacity"
+              <div
+                className="w-[62px] sm:w-[70px] shrink-0 pr-3 pt-1.5 text-right font-mono-tabular text-[11px] select-none"
                 style={{ color: 'var(--ink-muted)' }}
               >
-                + Block {formatHourLabel(hour)}
-              </span>
-            </button>
-          </div>
-        ))}
+                {formatHourLabel(hour)}
+              </div>
+              <button
+                type="button"
+                disabled={readOnly}
+                aria-disabled={isHourPast}
+                onClick={() => openAddAtHour(hour)}
+                aria-label={
+                  readOnly
+                    ? `${formatHourLabel(hour)} (past day locked)`
+                    : isHourPast
+                    ? `${formatHourLabel(hour)} has already passed today`
+                    : `Schedule task at ${formatHourLabel(hour)}`
+                }
+                className={`flex-1 text-left px-3 transition-colors ${
+                  readOnly
+                    ? 'cursor-default'
+                    : isHourPast
+                    ? 'cursor-not-allowed'
+                    : 'hover:bg-black/[0.025] dark:hover:bg-white/[0.025]'
+                }`}
+              >
+                {!readOnly && (
+                  <span
+                    className="opacity-0 group-hover/hour:opacity-100 text-[11.5px] transition-opacity"
+                    style={{ color: 'var(--ink-muted)' }}
+                  >
+                    {isHourPast ? 'Passed' : `+ Block ${formatHourLabel(hour)}`}
+                  </span>
+                )}
+              </button>
+            </div>
+          );
+        })}
 
         {/* Live current time line */}
         {nowOffsetPx !== null && (
@@ -502,6 +674,7 @@ export function HourlyTimeline({
           const isNow = activeNowBlock?.id === b.id;
           const isTimerActive = activeTimerBlockId === b.id;
           const isEditing = editingBlockId === b.id;
+          const isPriority = Boolean(b.isPriority) && !b.checked;
           const gapPx = placed.totalCols > 1 ? 6 : 0;
           const colWidthPct = 100 / placed.totalCols;
 
@@ -519,21 +692,31 @@ export function HourlyTimeline({
                 width: isEditing
                   ? 'calc(100% - 84px)'
                   : `calc((100% - 84px) * ${colWidthPct / 100} - ${gapPx}px)`,
-                backgroundColor: b.checked
+                backgroundColor: isPriority
+                  ? undefined
+                  : b.checked
                   ? 'var(--surface-subtle)'
                   : isNow
                   ? 'var(--accent-soft)'
                   : 'var(--surface)',
-                borderColor: b.checked
+                borderColor: isPriority
+                  ? undefined
+                  : b.checked
                   ? 'var(--hairline)'
                   : isNow || isTimerActive
                   ? 'var(--accent)'
                   : 'var(--hairline-strong)',
                 zIndex: isEditing ? 35 : 10,
-                boxShadow: isEditing ? 'var(--shadow-popover)' : 'none',
+                boxShadow: isEditing ? 'var(--shadow-popover)' : undefined,
               }}
-              className={`group/slot rounded-lg border px-3 py-2 flex flex-col justify-between transition-colors ${
+              className={`group/slot rounded-lg border px-3 py-2 flex flex-col justify-between transition-all duration-300 ease-out ${
+                isPriority ? 'priority-task-card' : ''
+              } ${
                 isEditing ? 'overflow-visible' : 'overflow-hidden'
+              } ${
+                completingIds.has(b.id)
+                  ? 'opacity-0 translate-x-4 scale-[0.98] pointer-events-none'
+                  : 'opacity-100'
               }`}
             >
               {isEditing ? (
@@ -578,12 +761,27 @@ export function HourlyTimeline({
                     </div>
                     <button
                       type="button"
+                      disabled={Boolean(editTimeError)}
                       onClick={() => saveEdit(b.id)}
-                      className="px-2.5 py-0.5 rounded text-[11.5px] font-medium text-white"
+                      className="px-2.5 py-0.5 rounded text-[11.5px] font-medium text-white disabled:opacity-45 disabled:cursor-not-allowed"
                       style={{ backgroundColor: 'var(--accent)' }}
                     >
                       Save
                     </button>
+                    {onTogglePriority && (
+                      <button
+                        type="button"
+                        onClick={() => onTogglePriority(b.id)}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11.5px] font-medium"
+                        style={{
+                          color: b.isPriority ? '#8B5CF6' : 'var(--ink-secondary)',
+                          border: '1px solid var(--hairline)',
+                        }}
+                      >
+                        <PriorityMark className="w-3.5 h-3.5" />
+                        <span>{b.isPriority ? 'Priority on' : 'Priority'}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -604,6 +802,19 @@ export function HourlyTimeline({
                       Close
                     </button>
                   </div>
+                  {editTimeError && (
+                    <p
+                      className="text-[11px] rounded-md px-2 py-1"
+                      style={{
+                        color: 'var(--rose-ink)',
+                        backgroundColor: 'rgba(229, 72, 77, 0.08)',
+                        border: '1px solid rgba(229, 72, 77, 0.25)',
+                      }}
+                      role="alert"
+                    >
+                      {editTimeError}
+                    </p>
+                  )}
                   <div className="flex justify-center pt-1">
                     <TimeWheel
                       key={`${b.id}-${editWheelField}`}
@@ -628,17 +839,26 @@ export function HourlyTimeline({
                 <div className="flex items-center gap-2.5 h-full min-w-0">
                   <div
                     onClick={() => openEdit(b)}
-                    className="flex-1 min-w-0 cursor-pointer"
+                    className={`flex-1 min-w-0 ${readOnly ? 'cursor-default' : 'cursor-pointer'}`}
                   >
                     <div
-                      className="text-[13.5px] font-medium truncate"
-                      style={{ color: b.checked ? 'var(--ink-secondary)' : 'var(--ink-strong)' }}
+                      className={`text-[13.5px] truncate flex items-center gap-1.5 ${
+                        isPriority ? 'priority-task-text' : 'font-medium'
+                      }`}
+                      style={
+                        isPriority
+                          ? undefined
+                          : { color: b.checked ? 'var(--ink-secondary)' : 'var(--ink-strong)' }
+                      }
                     >
-                      {b.content || 'Untitled task'}
+                      {isPriority && (
+                        <PriorityMark className="w-3.5 h-3.5 shrink-0" style={{ color: '#8B5CF6' }} />
+                      )}
+                      <span className="truncate">{b.content || 'Untitled task'}</span>
                     </div>
                     <div
                       className="font-mono-tabular text-[11px] mt-0.5 flex items-center gap-1.5"
-                      style={{ color: isNow ? 'var(--accent-ink)' : 'var(--ink-muted)' }}
+                      style={{ color: isPriority ? '#A78BFA' : isNow ? 'var(--accent-ink)' : 'var(--ink-muted)' }}
                     >
                       <span>{formatTimeRange(b.startTime, b.endTime)}</span>
                       {durationMins > 0 && (
@@ -654,16 +874,42 @@ export function HourlyTimeline({
                     </div>
                   </div>
 
-                  {b.content.trim().length > 0 && (
+                  {!readOnly && b.content.trim().length > 0 && (
                     <SlideCommit
                       label=""
                       doneLabel="Done"
-                      completed={Boolean(b.checked)}
+                      completed={Boolean(b.checked) || completingIds.has(b.id)}
                       persistDone
                       onConfirm={() => {
-                        if (!b.checked) onToggleCheck(b.id);
+                        if (b.checked || completingIds.has(b.id)) return;
+                        setCompletingIds((prev) => {
+                          const next = new Set(prev);
+                          next.add(b.id);
+                          return next;
+                        });
+                        const timer = window.setTimeout(() => {
+                          completeTimersRef.current.delete(b.id);
+                          setCompletingIds((prev) => {
+                            const next = new Set(prev);
+                            next.delete(b.id);
+                            return next;
+                          });
+                          onToggleCheck(b.id);
+                        }, 360);
+                        completeTimersRef.current.set(b.id, timer);
                       }}
                       onUndo={() => {
+                        const existing = completeTimersRef.current.get(b.id);
+                        if (existing !== undefined) {
+                          window.clearTimeout(existing);
+                          completeTimersRef.current.delete(b.id);
+                          setCompletingIds((prev) => {
+                            const next = new Set(prev);
+                            next.delete(b.id);
+                            return next;
+                          });
+                          return;
+                        }
                         if (b.checked) onToggleCheck(b.id);
                       }}
                       trackColor="var(--canvas)"
@@ -686,44 +932,46 @@ export function HourlyTimeline({
                     />
                   )}
 
-                  <div className="flex items-center gap-1 shrink-0 opacity-80 sm:opacity-0 sm:group-hover/slot:opacity-100 focus-within:opacity-100 transition-opacity">
-                    {!b.checked && (
+                  {!readOnly && (
+                    <div className="flex items-center gap-1 shrink-0 opacity-80 sm:opacity-0 sm:group-hover/slot:opacity-100 focus-within:opacity-100 transition-opacity">
+                      {!b.checked && (
+                        <button
+                          type="button"
+                          onClick={() => onStartTimer(b)}
+                          title="Start timer for this block"
+                          aria-label={`Start timer for ${b.content}`}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11.5px] font-medium transition-colors"
+                          style={{
+                            backgroundColor: 'var(--accent)',
+                            color: '#FFFFFF',
+                          }}
+                        >
+                          <Play className="w-3 h-3" />
+                          <span className="hidden sm:inline">Timer</span>
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => onStartTimer(b)}
-                        title="Start timer for this block"
-                        aria-label={`Start timer for ${b.content}`}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11.5px] font-medium transition-colors"
-                        style={{
-                          backgroundColor: 'var(--accent)',
-                          color: '#FFFFFF',
-                        }}
+                        onClick={() => openEdit(b)}
+                        title="Edit hours"
+                        aria-label="Edit block hours"
+                        className="w-6 h-6 rounded flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: 'var(--ink-secondary)' }}
                       >
-                        <Play className="w-3 h-3" />
-                        <span className="hidden sm:inline">Timer</span>
+                        <Clock className="w-3.5 h-3.5" />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => openEdit(b)}
-                      title="Edit hours"
-                      aria-label="Edit block hours"
-                      className="w-6 h-6 rounded flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
-                      style={{ color: 'var(--ink-secondary)' }}
-                    >
-                      <Clock className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteBlock(b.id)}
-                      title="Delete task"
-                      aria-label="Delete task"
-                      className="w-6 h-6 rounded flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
-                      style={{ color: 'var(--rose-ink)' }}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteBlock(b.id)}
+                        title="Delete task"
+                        aria-label="Delete task"
+                        className="w-6 h-6 rounded flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+                        style={{ color: 'var(--rose-ink)' }}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -744,27 +992,50 @@ export function HourlyTimeline({
             {unscheduledBlocks.map((b) => (
               <div
                 key={b.id}
-                className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg border"
-                style={{
-                  backgroundColor: 'var(--surface-subtle)',
-                  borderColor: 'var(--hairline)',
-                }}
+                className={`flex items-center justify-between gap-3 px-3 py-2 rounded-lg border ${
+                  b.isPriority ? 'priority-task-card' : ''
+                }`}
+                style={
+                  b.isPriority
+                    ? undefined
+                    : {
+                        backgroundColor: 'var(--surface-subtle)',
+                        borderColor: 'var(--hairline)',
+                      }
+                }
               >
-                <span className="text-[13.5px] truncate" style={{ color: 'var(--ink)' }}>
-                  {b.content || 'Untitled task'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => quickScheduleUnscheduled(b)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11.5px] font-medium shrink-0 whitespace-nowrap transition-colors"
-                  style={{
-                    color: 'var(--accent-ink)',
-                    backgroundColor: 'var(--accent-soft)',
-                  }}
+                <span
+                  className={`text-[13.5px] truncate flex items-center gap-1.5 ${
+                    b.isPriority ? 'priority-task-text' : ''
+                  }`}
+                  style={b.isPriority ? undefined : { color: 'var(--ink)' }}
                 >
-                  <Clock className="w-3 h-3" />
-                  <span>Assign hour</span>
-                </button>
+                  {b.isPriority && (
+                    <PriorityMark className="w-3.5 h-3.5 shrink-0" style={{ color: '#8B5CF6' }} />
+                  )}
+                  <span className="truncate">{b.content || 'Untitled task'}</span>
+                </span>
+                {readOnly ? (
+                  <span
+                    className="text-[11px] font-mono-tabular shrink-0 whitespace-nowrap"
+                    style={{ color: 'var(--ink-muted)' }}
+                  >
+                    Leftover
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => quickScheduleUnscheduled(b)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11.5px] font-medium shrink-0 whitespace-nowrap transition-colors"
+                    style={{
+                      color: 'var(--accent-ink)',
+                      backgroundColor: 'var(--accent-soft)',
+                    }}
+                  >
+                    <Clock className="w-3 h-3" />
+                    <span>Assign hour</span>
+                  </button>
+                )}
               </div>
             ))}
           </div>

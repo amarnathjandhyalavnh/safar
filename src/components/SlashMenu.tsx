@@ -25,7 +25,7 @@ export interface SlashCommandOption {
 export const SLASH_COMMANDS: SlashCommandOption[] = [
   {
     type: 'todo',
-    label: 'To-do list',
+    label: 'Task',
     description: 'Track tasks with a slide-to-complete bar',
     shortcut: '[ ]',
     keywords: ['todo', 'task', 'slide', 'complete', 'done'],

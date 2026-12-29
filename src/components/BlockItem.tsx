@@ -25,6 +25,9 @@ import {
   formatMonthDay,
   formatTime12h,
   formatTimeRange,
+  getCurrentMinutesNow,
+  getNextValidSlotMinutes,
+  isPastTimeToday,
   minutesToTimeStr,
   parseTimeToMinutes,
 } from '../utils/dates';
@@ -33,6 +36,7 @@ import { CALLOUT_TONES, getCalloutToneStyle } from './Icons';
 import { SLASH_COMMANDS } from './SlashMenu';
 import TimeWheel from './TimeWheel';
 import SlideCommit from './SlideCommit';
+import { PriorityMark } from './PriorityMark';
 
 export interface BlockItemProps {
   block: Block;
@@ -83,11 +87,14 @@ export interface BlockItemProps {
   onReorderByDelta: (blockId: string, delta: -1 | 1) => void;
   onMoveToPage: (blockId: string, targetPageId: string) => void;
   onMoveToBacklog?: (blockId: string) => void;
+  onTogglePriority?: (blockId: string) => void;
+  onNotifyTaskCreated?: (blockId: string) => boolean | void;
   onFocusAdjacent: (blockId: string, direction: 'prev' | 'next') => void;
   slashMenu: SlashMenuState | null;
   onOpenSlashMenu: (state: SlashMenuState) => void;
   onCloseSlashMenu: () => void;
   onSlashKeyDown: (e: React.KeyboardEvent) => boolean;
+  readOnly?: boolean;
 }
 
 const MAX_INDENT_VISUAL = 5;
@@ -101,7 +108,7 @@ function getPlaceholder(type: BlockType): string {
     case 'h3':
       return 'Heading 3';
     case 'todo':
-      return 'To-do';
+      return 'Create a task…';
     case 'toggle':
       return 'Toggle';
     case 'callout':
@@ -150,11 +157,14 @@ export function BlockItem(props: BlockItemProps) {
     onReorderByDelta,
     onMoveToPage,
     onMoveToBacklog,
+    onTogglePriority,
+    onNotifyTaskCreated,
     onFocusAdjacent,
     slashMenu,
     onOpenSlashMenu,
     onCloseSlashMenu,
     onSlashKeyDown,
+    readOnly = false,
   } = props;
 
   const rowRef = useRef<HTMLDivElement>(null);
@@ -165,22 +175,66 @@ export function BlockItem(props: BlockItemProps) {
   const [turnIntoOpen, setTurnIntoOpen] = useState(false);
   const [timeOpen, setTimeOpen] = useState(false);
   const [dragArmed, setDragArmed] = useState(false);
+  const [isCompleting, setIsCompleting] = useState(false);
+  const [isDeclared, setIsDeclared] = useState(() => block.content.trim().length > 0);
+  const completeTimerRef = useRef<number | null>(null);
   const [draftStart, setDraftStart] = useState(block.startTime || '08:00');
   const [draftEnd, setDraftEnd] = useState(block.endTime || '09:00');
   const [timeField, setTimeField] = useState<'start' | 'end'>('start');
+  const [nowMins, setNowMins] = useState(() => getCurrentMinutesNow());
 
   useEffect(() => {
-    if (timeOpen) {
-      setDraftStart(block.startTime || '08:00');
-      setDraftEnd(block.endTime || '09:00');
-      setTimeField('start');
-    }
-  }, [timeOpen, block.startTime, block.endTime]);
+    return () => {
+      if (completeTimerRef.current !== null) {
+        window.clearTimeout(completeTimerRef.current);
+      }
+    };
+  }, []);
 
-  const children = getChildren(allBlocks, pageId, block.id);
+  useEffect(() => {
+    if (!timeOpen) return;
+    const now = getCurrentMinutesNow();
+    setNowMins(now);
+    if (block.startTime) {
+      setDraftStart(block.startTime);
+      setDraftEnd(block.endTime || minutesToTimeStr(Math.min(23 * 60 + 59, (parseTimeToMinutes(block.startTime) ?? 480) + 60)));
+    } else if (isTodayPage) {
+      const slot = getNextValidSlotMinutes(now, 5);
+      const startMins = slot ?? 23 * 60 + 55;
+      setDraftStart(minutesToTimeStr(startMins));
+      setDraftEnd(minutesToTimeStr(Math.min(23 * 60 + 59, startMins + 60)));
+    } else {
+      setDraftStart('08:00');
+      setDraftEnd('09:00');
+    }
+    setTimeField('start');
+  }, [timeOpen, block.startTime, block.endTime, isTodayPage]);
+
+  useEffect(() => {
+    if (!timeOpen || !isTodayPage) return;
+    const t = window.setInterval(() => setNowMins(getCurrentMinutesNow()), 15000);
+    return () => window.clearInterval(t);
+  }, [timeOpen, isTodayPage]);
+
+  const nextValidTodaySlot = isTodayPage ? getNextValidSlotMinutes(nowMins, 5) : null;
+  const noSlotsLeftToday = isTodayPage && !block.startTime && nextValidTodaySlot === null;
+  const isInvalidPastStart =
+    isTodayPage &&
+    isPastTimeToday(draftStart, nowMins) &&
+    draftStart !== block.startTime;
+  const timeValidationError = noSlotsLeftToday
+    ? 'No time slots left today — plan this on Tomorrow.'
+    : isInvalidPastStart
+    ? nextValidTodaySlot !== null
+      ? `Past time today — choose ${formatTime12h(minutesToTimeStr(nextValidTodaySlot))} or later.`
+      : 'That time has passed today — plan this on Tomorrow.'
+    : null;
+
+  const allChildren = getChildren(allBlocks, pageId, block.id);
+  const children = allChildren.filter((c) => !(c.type === 'todo' && c.checked));
   const hasChildren = children.length > 0;
   const childProgress =
-    block.type === 'toggle' && hasChildren
+    block.type === 'toggle' && allChildren.length > 0
       ? getChildTodoProgress(allBlocks, block.id)
       : null;
 
@@ -241,6 +295,7 @@ export function BlockItem(props: BlockItemProps) {
   const isHighlighted = highlightBlockId === block.id;
 
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    if (readOnly) return;
     const val = e.target.value;
     const cursor = e.target.selectionStart ?? val.length;
 
@@ -289,6 +344,9 @@ export function BlockItem(props: BlockItemProps) {
       }
     }
 
+    if (block.type === 'todo' && val.trim().length === 0) {
+      setIsDeclared(false);
+    }
     onUpdateContent(block.id, val);
 
     const beforeCursor = val.slice(0, cursor);
@@ -309,6 +367,7 @@ export function BlockItem(props: BlockItemProps) {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (readOnly) return;
     if (isSlashActive && onSlashKeyDown(e)) return;
 
     if (e.key === 'Tab') {
@@ -326,6 +385,12 @@ export function BlockItem(props: BlockItemProps) {
 
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+      if (block.type === 'todo' && block.content.trim().length > 0) {
+        setIsDeclared(true);
+        if (onNotifyTaskCreated && onNotifyTaskCreated(block.id)) {
+          return;
+        }
+      }
       const nextType: BlockType =
         block.type === 'todo' || block.type === 'bullet' ? block.type : 'text';
       if (block.type === 'toggle' && !block.collapsed && hasChildren) {
@@ -376,7 +441,7 @@ export function BlockItem(props: BlockItemProps) {
   };
 
   const handleDragOver = (e: React.DragEvent) => {
-    if (!draggingBlockId || draggingBlockId === block.id) return;
+    if (readOnly || !draggingBlockId || draggingBlockId === block.id) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = 'move';
@@ -399,6 +464,7 @@ export function BlockItem(props: BlockItemProps) {
   };
 
   const handleDrop = (e: React.DragEvent) => {
+    if (readOnly) return;
     e.preventDefault();
     e.stopPropagation();
     const sourceId =
@@ -438,6 +504,16 @@ export function BlockItem(props: BlockItemProps) {
   };
 
   const applySchedule = (start: string, end: string) => {
+    if (isTodayPage) {
+      const liveNow = getCurrentMinutesNow();
+      setNowMins(liveNow);
+      if (isPastTimeToday(start, liveNow) && start !== block.startTime) {
+        return;
+      }
+      if (!block.startTime && getNextValidSlotMinutes(liveNow, 5) === null) {
+        return;
+      }
+    }
     const s = parseTimeToMinutes(start);
     const e = parseTimeToMinutes(end);
     if (s !== null && e !== null && e <= s) {
@@ -463,7 +539,7 @@ export function BlockItem(props: BlockItemProps) {
       case 'callout':
         return 'text-[14.5px] leading-[1.6]';
       case 'todo':
-        return 'text-[15px] leading-[1.55]';
+        return 'text-[16px] font-medium leading-[1.45]';
       default:
         return 'text-[15px] leading-[1.6]';
     }
@@ -489,11 +565,15 @@ export function BlockItem(props: BlockItemProps) {
       case 'callout':
       case 'quote':
         return 'py-1';
+      case 'todo':
+        return '';
       default:
         return 'py-[3px]';
     }
   })();
 
+  const isTodoCard = block.type === 'todo';
+  const isPriorityTodo = block.type === 'todo' && Boolean(block.isPriority) && !block.checked;
   const calloutStyle = getCalloutToneStyle(block.calloutTone);
   const clampedIndent = Math.min(depth, MAX_INDENT_VISUAL) * 24;
 
@@ -501,7 +581,7 @@ export function BlockItem(props: BlockItemProps) {
     <div style={{ marginLeft: depth > 0 ? clampedIndent : 0 }}>
       <div
         ref={rowRef}
-        draggable={dragArmed}
+        draggable={!readOnly && dragArmed}
         onDragStart={handleDragStart}
         onDragEnd={() => {
           setDragArmed(false);
@@ -509,12 +589,29 @@ export function BlockItem(props: BlockItemProps) {
         }}
         onDragOver={handleDragOver}
         onDrop={handleDrop}
-        className={`group/block relative flex items-start rounded-md transition-opacity duration-150 ${spacingClass} ${
-          isDragging ? 'opacity-35' : 'opacity-100'
-        } ${isHighlighted ? 'animate-block-highlight' : ''}`}
+        className={`group/block relative flex items-start transition-all duration-300 ease-out ${spacingClass} ${
+          isCompleting
+            ? 'opacity-0 translate-x-5 scale-[0.985] pointer-events-none'
+            : isDragging
+            ? 'opacity-35'
+            : 'opacity-100'
+        } ${isHighlighted ? 'animate-block-highlight' : ''} ${
+          isPriorityTodo
+            ? 'priority-task-card rounded-[22px] px-4 py-3.5 my-2 min-h-[58px]'
+            : isTodoCard
+            ? 'rounded-[22px] border px-4 py-3.5 my-2 min-h-[58px]'
+            : 'rounded-lg'
+        }`}
         style={{
-          boxShadow: dropPos === 'inside' ? 'inset 0 0 0 1px var(--accent)' : 'none',
-          backgroundColor: dropPos === 'inside' ? 'var(--accent-soft)' : undefined,
+          boxShadow: dropPos === 'inside' ? 'inset 0 0 0 1px var(--accent)' : undefined,
+          backgroundColor:
+            dropPos === 'inside'
+              ? 'var(--accent-soft)'
+              : isTodoCard && !isPriorityTodo
+              ? 'var(--surface)'
+              : undefined,
+          borderColor:
+            isTodoCard && !isPriorityTodo ? 'var(--hairline-strong)' : undefined,
         }}
       >
         {dropPos === 'before' && (
@@ -533,7 +630,11 @@ export function BlockItem(props: BlockItemProps) {
         {/* Left Notion gutter (+ and drag handle) */}
         <div
           className={`flex items-center gap-0.5 pr-1.5 shrink-0 select-none transition-opacity duration-150 ${
-            menuOpen ? 'opacity-100' : 'opacity-0 group-hover/block:opacity-100 focus-within:opacity-100'
+            readOnly
+              ? 'opacity-0 pointer-events-none'
+              : menuOpen
+              ? 'opacity-100'
+              : 'opacity-0 group-hover/block:opacity-100 focus-within:opacity-100'
           } ${
             block.type === 'h1'
               ? 'mt-1.5'
@@ -543,6 +644,8 @@ export function BlockItem(props: BlockItemProps) {
               ? 'mt-0'
               : block.type === 'callout'
               ? 'mt-2.5'
+              : block.type === 'todo'
+              ? 'mt-1.5'
               : 'mt-[3px]'
           }`}
         >
@@ -592,6 +695,7 @@ export function BlockItem(props: BlockItemProps) {
               <textarea
                 ref={textareaRef}
                 rows={1}
+                readOnly={readOnly}
                 value={block.content}
                 onChange={handleChange}
                 onKeyDown={handleKeyDown}
@@ -611,6 +715,7 @@ export function BlockItem(props: BlockItemProps) {
               <textarea
                 ref={textareaRef}
                 rows={1}
+                readOnly={readOnly}
                 value={block.content}
                 onChange={handleChange}
                 onKeyDown={handleKeyDown}
@@ -649,87 +754,143 @@ export function BlockItem(props: BlockItemProps) {
               {/* Editable textarea + quiet unboxed inline metadata */}
               <div className="flex-1 min-w-0">
                 <div
-                  className={`flex gap-2 ${
+                  className={`flex gap-3 ${
                     block.type === 'todo'
-                      ? 'flex-wrap sm:flex-nowrap items-start sm:items-center'
+                      ? 'flex-wrap sm:flex-nowrap items-center'
                       : 'items-start'
                   }`}
                 >
                   <textarea
                     ref={textareaRef}
                     rows={1}
+                    readOnly={readOnly}
                     value={block.content}
                     onChange={handleChange}
                     onKeyDown={handleKeyDown}
+                    onBlur={() => {
+                      if (block.type === 'todo' && block.content.trim().length > 0) {
+                        setIsDeclared(true);
+                        onNotifyTaskCreated?.(block.id);
+                      }
+                    }}
                     placeholder={getPlaceholder(block.type)}
-                    style={{ color: textColor }}
+                    style={isPriorityTodo ? undefined : { color: textColor }}
                     className={`${
                       block.type === 'todo' ? 'flex-1 min-w-[160px]' : 'w-full'
-                    } resize-none bg-transparent border-0 outline-none focus-visible:outline-none p-0 placeholder:text-[var(--ink-muted)] ${textStyleClass}`}
+                    } resize-none bg-transparent border-0 outline-none focus-visible:outline-none p-0 placeholder:text-[var(--ink-muted)] ${textStyleClass} ${
+                      isPriorityTodo ? 'priority-task-text' : ''
+                    }`}
                   />
 
-                  {/* Subtle right-side actions & SlideCommit completion bar for todos */}
-                  {block.type === 'todo' && (
-                    <div className="relative flex items-center gap-1.5 shrink-0 ml-auto">
-                      <div
-                        className={`flex items-center gap-0.5 transition-opacity duration-150 ${
-                          timeOpen
-                            ? 'opacity-100'
-                            : 'opacity-70 sm:opacity-0 sm:group-hover/block:opacity-100 focus-within:opacity-100'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setTimeOpen((v) => !v)}
-                          title="Set hourly time block"
-                          aria-label="Set hourly time block"
-                          className="w-6 h-6 rounded flex items-center justify-center transition-colors hover:bg-black/5 dark:hover:bg-white/10"
-                          style={{ color: block.startTime ? 'var(--accent-ink)' : 'var(--ink-muted)' }}
-                        >
-                          <Clock className="w-3.5 h-3.5" />
-                        </button>
-
-                        {!block.checked && (
+                  {/* Right-side actions & medium-large SlideCommit completion bar for todos */}
+                  {block.type === 'todo' && !readOnly && (
+                    <div className="relative flex items-center gap-2 shrink-0 ml-auto">
+                      <div className="flex items-center gap-1.5">
+                        {onTogglePriority &&
+                          !block.checked &&
+                          (Boolean(block.isPriority) ||
+                            (isDeclared && block.content.trim().length > 0)) && (
                           <button
                             type="button"
-                            onClick={() => onStartTimer(block)}
-                            title="Start focus timer"
-                            aria-label="Start focus timer"
-                            className="w-6 h-6 rounded flex items-center justify-center transition-colors hover:bg-black/5 dark:hover:bg-white/10"
-                            style={{ color: 'var(--ink-muted)' }}
+                            onClick={() => onTogglePriority(block.id)}
+                            title={
+                              block.isPriority
+                                ? 'Priority task · Click to remove'
+                                : 'Set as priority task'
+                            }
+                            aria-label={
+                              block.isPriority
+                                ? 'Remove priority status'
+                                : 'Set as priority task'
+                            }
+                            aria-pressed={Boolean(block.isPriority)}
+                            className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all duration-150 cursor-pointer active:scale-95 ${
+                              block.isPriority ? 'priority-btn-active' : 'priority-btn-idle'
+                            }`}
                           >
-                            <Play className="w-3.5 h-3.5" />
+                            <PriorityMark
+                              className="w-[17px] h-[17px]"
+                              style={{
+                                filter: block.isPriority
+                                  ? 'drop-shadow(0 0 6px rgba(255, 255, 255, 0.7))'
+                                  : 'drop-shadow(0 0 6px rgba(167, 139, 250, 0.8))',
+                              }}
+                            />
                           </button>
                         )}
 
-                        {onMoveToBacklog &&
-                          backlogPageId &&
-                          pageId !== backlogPageId &&
-                          !block.checked &&
-                          Boolean(block.carriedFromDate) && (
+                        <div
+                          className={`flex items-center gap-1 transition-opacity duration-150 ${
+                            timeOpen
+                              ? 'opacity-100'
+                              : 'opacity-75 group-hover/block:opacity-100 focus-within:opacity-100'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setTimeOpen((v) => !v)}
+                            title="Set hourly time block"
+                            aria-label="Set hourly time block"
+                            className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ color: block.startTime ? 'var(--accent-ink)' : 'var(--ink-muted)' }}
+                          >
+                            <Clock className="w-4 h-4" />
+                          </button>
+
+                          {!block.checked && (
                             <button
                               type="button"
-                              onClick={() => onMoveToBacklog(block.id)}
-                              title="Send missed task to Someday Backlog"
-                              aria-label="Send to Someday Backlog"
-                              className="w-6 h-6 rounded flex items-center justify-center transition-colors hover:bg-black/5 dark:hover:bg-white/10"
-                              style={{ color: 'var(--saffron)' }}
+                              onClick={() => onStartTimer(block)}
+                              title="Start focus timer"
+                              aria-label="Start focus timer"
+                              className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                              style={{ color: 'var(--ink-muted)' }}
                             >
-                              <Inbox className="w-3.5 h-3.5" />
+                              <Play className="w-4 h-4" />
                             </button>
                           )}
+
+                          {onMoveToBacklog &&
+                            backlogPageId &&
+                            pageId !== backlogPageId &&
+                            !block.checked &&
+                            Boolean(block.carriedFromDate) && (
+                              <button
+                                type="button"
+                                onClick={() => onMoveToBacklog(block.id)}
+                                title="Send missed task to Someday Backlog"
+                                aria-label="Send to Someday Backlog"
+                                className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                                style={{ color: 'var(--saffron)' }}
+                              >
+                                <Inbox className="w-4 h-4" />
+                              </button>
+                            )}
+                        </div>
                       </div>
 
                       {block.content.trim().length > 0 && (
                         <SlideCommit
                           label="Slide"
                           doneLabel="Done"
-                          completed={Boolean(block.checked)}
+                          completed={Boolean(block.checked) || isCompleting}
                           persistDone
                           onConfirm={() => {
-                            if (!block.checked) onToggleCheck(block.id);
+                            if (block.checked || isCompleting) return;
+                            setIsCompleting(true);
+                            completeTimerRef.current = window.setTimeout(() => {
+                              onToggleCheck(block.id);
+                            }, 360);
                           }}
                           onUndo={() => {
+                            if (completeTimerRef.current !== null) {
+                              window.clearTimeout(completeTimerRef.current);
+                              completeTimerRef.current = null;
+                            }
+                            if (isCompleting) {
+                              setIsCompleting(false);
+                              return;
+                            }
                             if (block.checked) onToggleCheck(block.id);
                           }}
                           trackColor="var(--surface-subtle)"
@@ -738,9 +899,9 @@ export function BlockItem(props: BlockItemProps) {
                           labelColor="var(--ink-muted)"
                           successColor="#22c55e"
                           dangerColor="#e5484d"
-                          width={104}
-                          height={24}
-                          radius={12}
+                          width={126}
+                          height={34}
+                          radius={17}
                           speed={58}
                           returnBounce={0.32}
                           landingDip={0.03}
@@ -755,7 +916,7 @@ export function BlockItem(props: BlockItemProps) {
                       {timeOpen && (
                         <div
                           ref={timePopoverRef}
-                          className="absolute right-0 top-7 z-40 w-[264px] rounded-xl popover-surface p-3 space-y-2.5 animate-popover"
+                          className="absolute right-0 top-10 z-40 w-[264px] rounded-xl popover-surface p-3 space-y-2.5 animate-popover"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[11.5px] font-semibold" style={{ color: 'var(--ink-strong)' }}>
@@ -837,6 +998,20 @@ export function BlockItem(props: BlockItemProps) {
                             ))}
                           </div>
 
+                          {timeValidationError && (
+                            <p
+                              className="text-[11px] leading-snug rounded-md px-2 py-1.5"
+                              style={{
+                                color: 'var(--rose-ink)',
+                                backgroundColor: 'rgba(229, 72, 77, 0.08)',
+                                border: '1px solid rgba(229, 72, 77, 0.25)',
+                              }}
+                              role="alert"
+                            >
+                              {timeValidationError}
+                            </p>
+                          )}
+
                           <div className="flex items-center justify-between pt-1">
                             {block.startTime ? (
                               <button
@@ -855,8 +1030,9 @@ export function BlockItem(props: BlockItemProps) {
                             )}
                             <button
                               type="button"
+                              disabled={Boolean(timeValidationError)}
                               onClick={() => applySchedule(draftStart, draftEnd)}
-                              className="px-2.5 py-1 rounded text-[11.5px] font-medium text-white"
+                              className="px-2.5 py-1 rounded text-[11.5px] font-medium text-white disabled:opacity-45 disabled:cursor-not-allowed"
                               style={{ backgroundColor: 'var(--accent)' }}
                             >
                               Save
@@ -870,7 +1046,7 @@ export function BlockItem(props: BlockItemProps) {
 
                 {/* Quiet unboxed inline metadata (no pills!) */}
                 {((block.type === 'todo' &&
-                  (block.startTime || (block.carriedFromDate && !block.checked))) ||
+                  (isPriorityTodo || block.startTime || (block.carriedFromDate && !block.checked))) ||
                   (block.type === 'toggle' &&
                     block.collapsed &&
                     childProgress &&
@@ -879,12 +1055,25 @@ export function BlockItem(props: BlockItemProps) {
                     className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] mt-0.5 font-mono-tabular"
                     style={{ color: 'var(--ink-muted)' }}
                   >
+                    {isPriorityTodo && (
+                      <span
+                        className="inline-flex items-center gap-1 font-semibold"
+                        style={{ color: '#8B5CF6' }}
+                      >
+                        <PriorityMark className="w-3.5 h-3.5" />
+                        <span>Priority</span>
+                      </span>
+                    )}
+                    {isPriorityTodo &&
+                      (block.startTime || (block.carriedFromDate && !block.checked)) && (
+                        <span aria-hidden="true">·</span>
+                      )}
                     {block.type === 'todo' && block.startTime && (
                       <button
                         type="button"
                         onClick={() => setTimeOpen(true)}
                         className="hover:underline underline-offset-2"
-                        style={{ color: block.checked ? 'var(--ink-muted)' : 'var(--accent-ink)' }}
+                        style={{ color: block.checked ? 'var(--ink-muted)' : isPriorityTodo ? '#A78BFA' : 'var(--accent-ink)' }}
                       >
                         {formatTimeRange(block.startTime, block.endTime)}
                       </button>
@@ -996,6 +1185,24 @@ export function BlockItem(props: BlockItemProps) {
             )}
 
             <div className="my-1 h-px" style={{ backgroundColor: 'var(--hairline)' }} />
+
+            {onTogglePriority && block.type === 'todo' && !block.checked && (
+              <button
+                type="button"
+                onClick={() => {
+                  onTogglePriority(block.id);
+                  setMenuOpen(false);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                style={{ color: block.isPriority ? '#8B5CF6' : 'var(--ink)' }}
+              >
+                <PriorityMark
+                  className="w-3.5 h-3.5"
+                  style={{ color: block.isPriority ? '#8B5CF6' : 'var(--ink-muted)' }}
+                />
+                <span>{block.isPriority ? 'Remove priority' : 'Set as priority'}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1115,7 +1322,7 @@ export function BlockItem(props: BlockItemProps) {
         </div>
       )}
 
-      {block.type === 'toggle' && !block.collapsed && !hasChildren && (
+      {!readOnly && block.type === 'toggle' && !block.collapsed && !hasChildren && (
         <div style={{ marginLeft: 28 }}>
           <button
             type="button"
